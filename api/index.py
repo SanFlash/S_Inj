@@ -1566,6 +1566,88 @@ def analytics_trends_v2(
     }
 
 
+@app.get("/api/v2/analytics/team-workload")
+def analytics_team_workload_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Workspace-scoped workload view based on assigned remediation plans."""
+    workspace_id = context["workspace_id"]
+    members = db.execute(
+        select(AppUser.id, AppUser.display_name, AppUser.email, WorkspaceMember.role)
+        .join(WorkspaceMember, WorkspaceMember.user_id == AppUser.id)
+        .where(WorkspaceMember.workspace_id == workspace_id, AppUser.is_active.is_(True))
+        .order_by(AppUser.display_name.asc())
+    ).all()
+    plans = db.execute(
+        select(
+            FindingRemediation.assigned_to_user_id, FindingRemediation.status,
+            FindingRemediation.due_date, FindingRemediation.created_at,
+            FindingRemediation.updated_at, Finding.severity, Finding.status,
+            Target.name,
+        )
+        .join(Finding, Finding.id == FindingRemediation.finding_id)
+        .join(Target, Target.id == Finding.target_id)
+        .where(FindingRemediation.workspace_id == workspace_id)
+    ).all()
+    today = datetime.now(timezone.utc).date()
+    due_soon_end = today + timedelta(days=7)
+    people = {}
+    for member_id, display_name, email, role in members:
+        people[member_id] = {
+            "user_id": member_id, "display_name": display_name, "email": email,
+            "role": role, "assigned_total": 0, "active": 0, "overdue": 0,
+            "due_within_7_days": 0, "unassigned": False,
+            "by_status": {"planned": 0, "in_progress": 0, "submitted": 0, "verified": 0, "rejected": 0},
+            "active_by_severity": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
+            "decided_plans": 0, "mean_days_to_last_update": None,
+            "_durations": [],
+        }
+    unassigned = {
+        "user_id": None, "display_name": "Unassigned", "email": None, "role": None,
+        "assigned_total": 0, "active": 0, "overdue": 0, "due_within_7_days": 0,
+        "unassigned": True,
+        "by_status": {"planned": 0, "in_progress": 0, "submitted": 0, "verified": 0, "rejected": 0},
+        "active_by_severity": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
+        "decided_plans": 0, "mean_days_to_last_update": None, "_durations": [],
+    }
+    for assignee_id, status, due_date, created_at, updated_at, severity, finding_status, target_name in plans:
+        person = unassigned if assignee_id is None or assignee_id not in people else people[assignee_id]
+        person["assigned_total"] += 1
+        person["by_status"][status] = person["by_status"].get(status, 0) + 1
+        active = status in {"planned", "in_progress", "submitted"}
+        if active:
+            person["active"] += 1
+            if due_date and due_date < today:
+                person["overdue"] += 1
+            if due_date and today <= due_date <= due_soon_end:
+                person["due_within_7_days"] += 1
+            if finding_status in {"open", "confirmed"}:
+                key = severity if severity in person["active_by_severity"] else "info"
+                person["active_by_severity"][key] += 1
+        if status in {"verified", "rejected"} and created_at and updated_at:
+            person["_durations"].append(max(0.0, (updated_at - created_at).total_seconds() / 86400))
+    result = []
+    for person in list(people.values()) + ([unassigned] if unassigned["assigned_total"] else []):
+        durations = person.pop("_durations")
+        person["decided_plans"] = len(durations)
+        person["mean_days_to_last_update"] = round(sum(durations) / len(durations), 2) if durations else None
+        result.append(person)
+    result.sort(key=lambda p: (p["unassigned"], -p["overdue"], -p["active"], p["display_name"].lower()))
+    return {
+        "workspace_id": workspace_id,
+        "members_total": len(members),
+        "plans_total": len(plans),
+        "assigned_total": sum(1 for row in plans if row[0] is not None and row[0] in people),
+        "unassigned_total": unassigned["assigned_total"],
+        "active_total": sum(1 for row in plans if row[1] in {"planned", "in_progress", "submitted"}),
+        "overdue_total": sum(1 for row in plans if row[1] in {"planned", "in_progress", "submitted"} and row[2] and row[2] < today),
+        "due_within_7_days_total": sum(1 for row in plans if row[1] in {"planned", "in_progress", "submitted"} and row[2] and today <= row[2] <= due_soon_end),
+        "people": result,
+        "limitations": "Workload counts reflect current remediation-plan assignments and statuses, not developer productivity, code quality, effort, or individual performance. Historical ownership changes are not reconstructed. Mean days measures plan creation to last update for decided plans, not verified fix time. Dates use UTC.",
+    }
+
+
 @app.get("/api/v2/analytics/remediation-effectiveness")
 def analytics_remediation_effectiveness_v2(
     context: dict[str, Any] = Depends(authenticated_context),
