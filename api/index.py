@@ -18,7 +18,8 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, Target, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, Target, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
+from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
@@ -694,6 +695,12 @@ def create_assessment_v2(
         status="queued",
     )
     db.add(assessment)
+    enqueue_job(
+        db,
+        workspace_id=context["workspace_id"],
+        assessment_id=assessment.id,
+        job_type="passive_preflight",
+    )
     record_audit(db, context, "assessment_requested", "assessment", assessment.id, {"mode": payload.mode, "module": payload.module})
     db.commit()
     return {
@@ -702,7 +709,7 @@ def create_assessment_v2(
         "mode": assessment.mode,
         "module": assessment.module,
         "status": assessment.status,
-        "message": "Assessment intent persisted. Scanner worker integration is not enabled.",
+        "message": "Assessment and passive preflight job queued. No target network probes are performed.",
     }
 
 
@@ -771,6 +778,12 @@ def cancel_assessment_v2(
     if assessment.status != "queued":
         raise HTTPException(409, "Only queued assessments can be cancelled")
     assessment.status = "cancelled"
+    job = db.scalar(select(WorkerJob).where(
+        WorkerJob.assessment_id == assessment.id,
+        WorkerJob.workspace_id == context["workspace_id"],
+    ))
+    if job and job.status == "queued":
+        cancel_queued_job(db, job_id=job.id, workspace_id=context["workspace_id"])
     record_audit(db, context, "assessment_cancelled", "assessment", assessment.id)
     db.commit()
     db.refresh(assessment)
