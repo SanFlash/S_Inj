@@ -1568,11 +1568,13 @@ def analytics_trends_v2(
 
 @app.get("/api/v2/analytics/governance")
 def analytics_governance_v2(
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = 100,
     context: dict[str, Any] = Depends(authenticated_context),
     db: Session = Depends(get_db),
 ):
     """Prioritise current active findings using transparent severity and workflow signals."""
+    if limit < 1 or limit > 500:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 500")
     workspace_id = context["workspace_id"]
     today = datetime.now(timezone.utc).date()
     rows = db.execute(
