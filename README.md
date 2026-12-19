@@ -55,6 +55,12 @@ The initial PostgreSQL schema and RBAC policy are in `database/schema.sql` and `
 
 **Important:** The API includes Alembic migrations, database-backed registration/login, Argon2id password hashing, short-lived JWTs, and authenticated workspace-scoped operational API v2 endpoints. The unversioned legacy endpoints remain in-memory demo routes and must not be exposed to production traffic.
 
+### Workspace administration
+
+The authenticated console is available at `/api/console`. Workspace owners can list members, add an already-registered SQLGuard account by email, change its workspace role, and remove membership through the `/api/v2/members` endpoints. The last owner cannot be demoted or removed. Members can switch between workspaces they already belong to using `POST /api/workspaces/{workspace_id}/switch`, which issues a new short-lived workspace-scoped access token.
+
+This release does not send email invitations to people who have not registered. An owner can add only an active existing account. Membership changes take effect on subsequent authenticated requests because membership is checked against the database on each request. Audit events support action and resource-type filters with bounded pagination.
+
 ## Roadmap
 
 1. Enforce authentication and workspace RBAC on target, assessment, source-review, finding and audit endpoints.
