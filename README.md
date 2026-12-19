@@ -206,3 +206,10 @@ The report is based on existing passive/source-review records. It is not a penet
 The authenticated workspace endpoint `GET /api/v2/analytics/posture` returns approved targets ranked by heuristic risk points from active recorded findings. Each target includes its hostname, environment, total and active finding counts, severity distribution, risk points, and module-level breakdowns. Targets with no recorded findings are included rather than omitted.
 
 The workspace console displays this as **Target security posture**. The score uses the same severity and confidence weights documented in Assessment Intelligence. It is a triage aid only, not CVSS, exploitability proof, business impact, or a compliance rating. A zero-finding target has not thereby been proven secure; the current source-review capability is passive and does not run active SQL injection probes.
+
+
+### Finding recurrence intelligence
+
+The authenticated endpoint `GET /api/v2/analytics/recurrence` groups stored findings across assessments using a deterministic fingerprint of workspace target, rule ID, module, filename, and line number. It reports single-observation versus recurring fingerprints, assessment counts, first/last observation timestamps, and observed statuses. Optional `target_id` narrows the results; `limit` controls the number of recent finding records considered (1–5000).
+
+The console includes a **Finding recurrence intelligence** panel. This is a heuristic comparison: file renames, line movement, code refactoring, and rule changes may split the same underlying issue into different fingerprints. Repeated observations alone do not prove that a remediation failed. Review source context and finding lifecycle before drawing that conclusion. The data reflects passive/source-review findings only.
