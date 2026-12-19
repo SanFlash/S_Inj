@@ -1,7 +1,14 @@
-from tests.test_analytics import _analytics_workspace
+def _analytics_workspace(client, email):
+    registration = client.post('/api/auth/register', json={
+        'email': email,
+        'password': 'Strong-Password-2026!',
+        'display_name': 'Finding History User',
+        'workspace_name': 'Finding History Workspace',
+    })
+    return {'Authorization': 'Bearer ' + registration.json()['access_token']}
 
 
-def _finding_for(client, headers, email):
+def _finding_for(client, headers):
     target = client.post("/api/v2/targets", headers=headers, json={
         "name": "History QA", "url": "https://history.example.test",
         "environment": "qa", "authorisation_reference": "AUTH-HISTORY",
@@ -20,7 +27,7 @@ def _finding_for(client, headers, email):
 def test_finding_history_records_creation_and_status_transition(authenticated_db_client):
     client = authenticated_db_client
     headers = _analytics_workspace(client, "finding-history@example.test")
-    finding_id = _finding_for(client, headers, "finding-history@example.test")
+    finding_id = _finding_for(client, headers)
 
     initial = client.get(f"/api/v2/findings/{finding_id}/history", headers=headers)
     assert initial.status_code == 200
@@ -53,7 +60,7 @@ def test_finding_history_is_workspace_scoped(authenticated_db_client):
     client = authenticated_db_client
     headers_a = _analytics_workspace(client, "finding-history-a@example.test")
     headers_b = _analytics_workspace(client, "finding-history-b@example.test")
-    finding_id = _finding_for(client, headers_a, "finding-history-a@example.test")
+    finding_id = _finding_for(client, headers_a)
     response = client.get(f"/api/v2/findings/{finding_id}/history", headers=headers_b)
     assert response.status_code == 404
 
