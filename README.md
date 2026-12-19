@@ -133,3 +133,12 @@ DATABASE_URL=postgresql+psycopg://... python -m worker.runtime
 Use `python -m worker.runtime --once` to claim at most one job and exit. Set `WORKER_ID` to a stable, unique worker identifier when running multiple instances.
 
 The current handler validates only persisted workspace, target, authorisation-reference and exact hostname-scope metadata. It does not resolve DNS or make HTTP requests. A completed assessment at this stage means **preflight metadata validation completed**, not that a SQL injection scan ran or that the target is vulnerability-free. PostgreSQL is required for reliable concurrent claims using row locks. Do not start the worker until migrations are applied and the worker's database role is provisioned with only the required permissions.
+
+
+### Worker operations and monitoring
+
+Migration `0006_worker_instances` adds a worker heartbeat registry. Each worker updates its heartbeat while polling the queue and marks itself offline during a graceful shutdown. A worker is considered stale by the API after 90 seconds without a heartbeat.
+
+Authenticated `GET /api/v2/worker/health` returns privacy-preserving fleet counts (online/stale), workspace-scoped queue counts, and the latest ten jobs with attempt and failure information. The workspace console includes a Worker Operations panel for these metrics. Worker identifiers are not returned by the workspace endpoint.
+
+The heartbeat is an operational liveness signal, not proof of task correctness. Abrupt process termination may leave a worker marked online until its heartbeat becomes stale. Queue/job metrics are scoped to the active workspace; fleet counts are aggregate only.
