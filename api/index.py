@@ -1621,6 +1621,7 @@ def create_posture_snapshot_v2(
         id=str(uuid.uuid4()),
         workspace_id=workspace_id,
         captured_by_user_id=context["user"].id,
+        captured_at=datetime.now(timezone.utc),
         metrics=metrics,
     )
     db.add(snapshot)
