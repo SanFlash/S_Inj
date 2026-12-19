@@ -22,5 +22,9 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
+      - name: Smoke-test Alembic migration
+        env:
+          DATABASE_URL: sqlite+pysqlite:///./sqlguard-ci.db
+        run: python -m alembic upgrade head
       - name: Run API regression tests
         run: python -m pytest -q
