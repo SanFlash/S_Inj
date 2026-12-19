@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -607,6 +607,7 @@ def finding_to_dict(finding: Finding) -> dict[str, Any]:
     return {
         "id": finding.id,
         "target_id": finding.target_id,
+        "assessment_id": finding.assessment_id,
         "rule_id": finding.rule_id,
         "title": finding.title,
         "severity": finding.severity,
@@ -887,9 +888,13 @@ def assessment_report_v2(
         Finding.assessment_id == assessment.id,
         Finding.workspace_id == context["workspace_id"],
     ).order_by(Finding.created_at.asc())).all()
+    finding_ids = [item.id for item in findings]
+    evidence_parent_filter = [EvidenceRecord.assessment_id == assessment.id]
+    if finding_ids:
+        evidence_parent_filter.append(EvidenceRecord.finding_id.in_(finding_ids))
     evidence = db.scalars(select(EvidenceRecord).where(
-        EvidenceRecord.assessment_id == assessment.id,
         EvidenceRecord.workspace_id == context["workspace_id"],
+        or_(*evidence_parent_filter),
     ).order_by(EvidenceRecord.created_at.asc())).all()
     report = {
         "report_version": "1.0",
