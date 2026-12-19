@@ -53,3 +53,38 @@ def test_remediation_cannot_be_read_from_another_workspace(authenticated_db_clie
     response = client.get(f"/api/v2/findings/{finding_id}/remediation", headers=headers_b)
     assert response.status_code == 404
     assert client.get(f"/api/v2/findings/{finding_id}/remediation").status_code == 401
+
+
+def test_remediation_history_records_only_actual_changes(authenticated_db_client):
+    client = authenticated_db_client
+    headers = make_headers(client, "remediation-history@example.test")
+    finding_id = make_finding(client, headers)
+    payload = {"due_date": "2027-01-15", "status": "planned", "notes": "Initial plan"}
+    first = client.put(f"/api/v2/findings/{finding_id}/remediation", headers=headers, json=payload)
+    assert first.status_code == 200
+    # An identical save must not create a duplicate history event.
+    same = client.put(f"/api/v2/findings/{finding_id}/remediation", headers=headers, json=payload)
+    assert same.status_code == 200
+    changed = client.put(f"/api/v2/findings/{finding_id}/remediation", headers=headers, json={
+        **payload, "status": "in_progress", "notes": "Work started",
+    })
+    assert changed.status_code == 200
+    history = client.get(f"/api/v2/findings/{finding_id}/remediation/history", headers=headers)
+    assert history.status_code == 200
+    assert history.json()["total"] == 2
+    assert [x["event_type"] for x in history.json()["items"]] == ["created", "updated"]
+    assert history.json()["items"][1]["previous_values"]["status"] == "planned"
+    assert history.json()["items"][1]["new_values"]["status"] == "in_progress"
+
+
+def test_remediation_history_is_workspace_scoped(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = make_headers(client, "remediation-history-a@example.test")
+    headers_b = make_headers(client, "remediation-history-b@example.test")
+    finding_id = make_finding(client, headers_a)
+    client.put(f"/api/v2/findings/{finding_id}/remediation", headers=headers_a, json={
+        "status": "planned", "notes": "Workspace A plan",
+    })
+    hidden = client.get(f"/api/v2/findings/{finding_id}/remediation/history", headers=headers_b)
+    assert hidden.status_code == 404
+    assert client.get(f"/api/v2/findings/{finding_id}/remediation/history").status_code == 401
