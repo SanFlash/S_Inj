@@ -129,6 +129,35 @@ class EvidenceRecord(Base):
     )
 
 
+class WorkerJob(Base):
+    """Persistent lease-based queue record; payloads are deliberately non-executable."""
+    __tablename__ = "worker_jobs"
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    assessment_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("assessments.id", ondelete="CASCADE"), nullable=False, unique=True)
+    job_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
+    attempt_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(default=3, nullable=False)
+    available_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    lease_owner: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    lease_expires_at: Mapped[object | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[object | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[object | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[object | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    __table_args__ = (
+        CheckConstraint("job_type IN ('passive_preflight','source_review')", name="ck_worker_job_type"),
+        CheckConstraint("status IN ('queued','running','completed','failed','cancelled')", name="ck_worker_job_status"),
+        CheckConstraint("attempt_count >= 0 AND max_attempts BETWEEN 1 AND 10", name="ck_worker_job_attempts"),
+        Index("ix_worker_jobs_claim", "status", "available_at", "lease_expires_at"),
+        Index("ix_worker_jobs_workspace_created", "workspace_id", "created_at"),
+    )
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
