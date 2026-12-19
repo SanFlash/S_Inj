@@ -95,8 +95,12 @@ def _leased_job(db: Session, job_id: str, lease_token: str) -> WorkerJob:
     job = db.get(WorkerJob, job_id)
     if not job or job.status != "running" or not lease_token or job.lease_token != lease_token:
         raise ValueError("Job lease is missing, expired, or no longer owned by this worker")
-    if job.lease_expires_at and job.lease_expires_at <= utcnow():
-        raise ValueError("Job lease has expired")
+    if job.lease_expires_at:
+        expiry = job.lease_expires_at
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        if expiry <= utcnow():
+            raise ValueError("Job lease has expired")
     return job
 
 
