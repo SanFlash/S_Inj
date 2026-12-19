@@ -512,3 +512,54 @@ def test_security_posture_snapshots_are_workspace_scoped_and_capture_requires_ad
     assert other.status_code == 200
     assert other.json()["snapshots_total"] == 0
     assert client.get("/api/v2/analytics/snapshots").status_code == 401
+
+
+def test_security_monitoring_detects_risk_increase_between_snapshots(authenticated_db_client):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "monitoring-alerts-owner@example.test")
+    target = client.post("/api/v2/targets", headers=headers, json={
+        "name": "Monitoring QA Target", "url": "https://monitoring-qa.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-MONITORING",
+        "scope_hosts": ["monitoring-qa.example.test"], "excluded_paths": [],
+    })
+    assert target.status_code == 201
+    first = client.post("/api/v2/analytics/snapshots", headers=headers)
+    assert first.status_code == 201
+    no_baseline = client.get("/api/v2/analytics/monitoring", headers=headers)
+    assert no_baseline.status_code == 200
+    assert no_baseline.json()["baseline_available"] is False
+
+    review = client.post("/api/v2/reviews/source", headers=headers, json={
+        "target_id": target.json()["id"], "module": "sportsbook",
+        "filename": "monitoring_bets.py",
+        "source": 'cursor.execute(f"SELECT * FROM bets WHERE id={bet_id}")',
+    })
+    assert review.status_code == 201
+    second = client.post("/api/v2/analytics/snapshots", headers=headers)
+    assert second.status_code == 201
+
+    monitoring = client.get("/api/v2/analytics/monitoring", headers=headers)
+    assert monitoring.status_code == 200
+    body = monitoring.json()
+    assert body["baseline_available"] is True
+    assert body["snapshots_compared"] == 2
+    assert body["delta"]["active_findings_total"] == 1
+    assert body["delta"]["risk_points"] == 7.0
+    codes = {item["code"] for item in body["alerts"]}
+    assert "RISK_SCORE_INCREASED" in codes
+    assert "HIGH_FINDINGS_INCREASED" in codes
+
+
+def test_security_monitoring_is_workspace_scoped_and_requires_authentication(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "monitoring-scope-a@example.test")
+    headers_b = _analytics_workspace(client, "monitoring-scope-b@example.test")
+    created = client.post("/api/v2/analytics/snapshots", headers=headers_a)
+    assert created.status_code == 201
+    own = client.get("/api/v2/analytics/monitoring", headers=headers_a)
+    other = client.get("/api/v2/analytics/monitoring", headers=headers_b)
+    assert own.status_code == 200
+    assert own.json()["baseline_available"] is False
+    assert other.status_code == 200
+    assert other.json()["snapshots_compared"] == 0
+    assert client.get("/api/v2/analytics/monitoring").status_code == 401
