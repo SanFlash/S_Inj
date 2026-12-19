@@ -88,3 +88,47 @@ def test_remediation_history_is_workspace_scoped(authenticated_db_client):
     hidden = client.get(f"/api/v2/findings/{finding_id}/remediation/history", headers=headers_b)
     assert hidden.status_code == 404
     assert client.get(f"/api/v2/findings/{finding_id}/remediation/history").status_code == 401
+
+
+def test_remediation_sla_analytics_counts_current_state(authenticated_db_client):
+    from datetime import date, timedelta
+
+    client = authenticated_db_client
+    headers = make_headers(client, "remediation-sla@example.test")
+    today = date.today()
+    finding_ids = [make_finding(client, headers) for _ in range(4)]
+    plans = [
+        {"status": "in_progress", "due_date": (today - timedelta(days=1)).isoformat()},
+        {"status": "planned", "due_date": (today + timedelta(days=3)).isoformat()},
+        {"status": "verified", "due_date": (today - timedelta(days=2)).isoformat()},
+        {"status": "submitted", "due_date": None},
+    ]
+    for finding_id, plan in zip(finding_ids, plans):
+        response = client.put(f"/api/v2/findings/{finding_id}/remediation", headers=headers, json=plan)
+        assert response.status_code == 200
+
+    result = client.get("/api/v2/analytics/remediation", headers=headers)
+    assert result.status_code == 200
+    data = result.json()
+    assert data["plans_total"] == 4
+    assert data["active_plans"] == 3
+    assert data["overdue_active"] == 1
+    assert data["due_within_7_days_active"] == 1
+    assert data["unassigned_active"] == 3
+    assert data["by_status"]["verified"] == 1
+    assert data["decision_rate_percent"] == 25.0
+    assert "historical time-in-status" in data["limitations"]
+
+
+def test_remediation_sla_analytics_is_workspace_scoped(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = make_headers(client, "remediation-sla-a@example.test")
+    headers_b = make_headers(client, "remediation-sla-b@example.test")
+    finding_id = make_finding(client, headers_a)
+    client.put(f"/api/v2/findings/{finding_id}/remediation", headers=headers_a, json={
+        "status": "in_progress",
+    })
+    data = client.get("/api/v2/analytics/remediation", headers=headers_b)
+    assert data.status_code == 200
+    assert data.json()["plans_total"] == 0
+    assert client.get("/api/v2/analytics/remediation").status_code == 401
