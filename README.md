@@ -213,3 +213,10 @@ The workspace console displays this as **Target security posture**. The score us
 The authenticated endpoint `GET /api/v2/analytics/recurrence` groups stored findings across assessments using a deterministic fingerprint of workspace target, rule ID, module, filename, and line number. It reports single-observation versus recurring fingerprints, assessment counts, first/last observation timestamps, and observed statuses. Optional `target_id` narrows the results; `limit` controls the number of recent finding records considered (1–5000).
 
 The console includes a **Finding recurrence intelligence** panel. This is a heuristic comparison: file renames, line movement, code refactoring, and rule changes may split the same underlying issue into different fingerprints. Repeated observations alone do not prove that a remediation failed. Review source context and finding lifecycle before drawing that conclusion. The data reflects passive/source-review findings only.
+
+
+### Security lifecycle intelligence
+
+The authenticated endpoint `GET /api/v2/analytics/lifecycle` summarises recorded finding status transitions, counts findings moved from active to resolved, and detects a later transition from resolved back to open/confirmed for the same finding record. It also reports the number of remediation plans currently in verified/rejected states and the mean time from plan creation to its last update for those decided plans.
+
+The console displays these metrics and the recorded reopen events. Reopen detection depends on status history for the same finding row; a newly created finding with a similar fingerprint is not automatically linked. Remediation decision timing is not proof of fix time, and verified is a human review disposition rather than automatic proof that a vulnerability is fixed. Missing historical events cannot be reconstructed.
