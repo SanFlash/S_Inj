@@ -78,7 +78,12 @@ def test_non_owner_cannot_manage_workspace_members(authenticated_db_client):
     assert authenticated_db_client.post("/api/v2/members", headers=h, json={
         "email": "manager-analyst@example.test", "role": "analyst"
     }).status_code == 201
-    denied = authenticated_db_client.post("/api/v2/members", headers=headers(analyst["access_token"]), json={
+    analyst_workspace = authenticated_db_client.post(
+        "/api/workspaces/" + owner["workspace"]["id"] + "/switch",
+        headers=headers(analyst["access_token"]),
+    )
+    assert analyst_workspace.status_code == 200
+    denied = authenticated_db_client.post("/api/v2/members", headers=headers(analyst_workspace.json()["access_token"]), json={
         "email": "manager-owner@example.test", "role": "viewer"
     })
     assert denied.status_code == 403
