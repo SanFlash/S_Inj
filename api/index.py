@@ -1858,6 +1858,7 @@ def analytics_executive_report_v2(
     remediation = analytics_remediation_effectiveness_v2(context=context, db=db)
     lifecycle = analytics_lifecycle_v2(context=context, db=db)
     posture = analytics_posture_v2(context=context, db=db)
+    governance = analytics_governance_v2(context=context, db=db)
     report = {
         "report_title": "SQLGuard AI Executive Security Summary",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1866,6 +1867,7 @@ def analytics_executive_report_v2(
         "remediation_effectiveness": remediation,
         "lifecycle": lifecycle,
         "target_posture": posture,
+        "security_governance": governance,
         "scope_note": "This report summarises stored passive/source-review records and human workflow dispositions. It is not an active penetration test, exploit validation, compliance attestation, or proof that targets are secure.",
     }
     if format == "json":
@@ -1892,6 +1894,8 @@ def analytics_executive_report_v2(
         ["Verified plans linked to active findings", str(remediation.get("verified_with_active_finding", 0))],
         ["Findings reopened after resolution", str(lifecycle.get("reopened_after_resolution", 0))],
         ["Targets with active findings", str(posture.get("targets_with_active_findings", 0))],
+        ["Critical active findings", str(governance.get("summary", {}).get("critical_active", 0))],
+        ["Overdue active remediation", str(governance.get("summary", {}).get("overdue_active", 0))],
     ]
     table = Table(rows, colWidths=[105*mm, 60*mm], repeatRows=1)
     table.setStyle(TableStyle([
@@ -1905,6 +1909,9 @@ def analytics_executive_report_v2(
     story.extend([Paragraph("Executive metrics", styles["Heading2"]), table, Spacer(1, 10)])
     story.append(Paragraph("Severity distribution", styles["Heading2"]))
     story.append(Paragraph(escape(str(findings.get("by_severity", {}))), styles["BodyText"]))
+    story.append(Paragraph("Security governance priority queue", styles["Heading2"]))
+    story.append(Paragraph("Active findings prioritised: " + str(governance.get("active_findings_total", 0)), styles["BodyText"]))
+    story.append(Paragraph(escape(governance["limitations"]), styles["BodyText"]))
     story.append(Paragraph("Remediation workflow status", styles["Heading2"]))
     story.append(Paragraph(escape(str(remediation.get("by_status", {}))), styles["BodyText"]))
     story.append(Paragraph("Interpretation and limitations", styles["Heading2"]))
