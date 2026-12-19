@@ -18,7 +18,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, Target, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
 from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
@@ -1083,6 +1083,62 @@ def audit_log_v2(
         "resource_id": item.resource_id,
         "created_at": item.created_at.isoformat() if item.created_at else None,
     } for item in rows]
+
+
+@app.get("/api/v2/worker/health")
+def worker_health_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Workspace queue metrics plus privacy-preserving global worker fleet counts."""
+    now = datetime.now(timezone.utc)
+    stale_before = now - timedelta(seconds=90)
+    online_workers = db.scalar(select(func.count()).select_from(WorkerInstance).where(
+        WorkerInstance.status == "online",
+        WorkerInstance.last_seen_at >= stale_before,
+    )) or 0
+    stale_workers = db.scalar(select(func.count()).select_from(WorkerInstance).where(
+        WorkerInstance.status == "online",
+        WorkerInstance.last_seen_at < stale_before,
+    )) or 0
+    grouped = db.execute(
+        select(WorkerJob.status, func.count(WorkerJob.id))
+        .where(WorkerJob.workspace_id == context["workspace_id"])
+        .group_by(WorkerJob.status)
+    ).all()
+    queue_counts = {status: count for status, count in grouped}
+    latest = db.scalars(
+        select(WorkerJob)
+        .where(WorkerJob.workspace_id == context["workspace_id"])
+        .order_by(WorkerJob.created_at.desc())
+        .limit(10)
+    ).all()
+    return {
+        "worker_fleet": {
+            "online": online_workers,
+            "stale": stale_workers,
+            "heartbeat_timeout_seconds": 90,
+        },
+        "workspace_queue": {
+            "queued": queue_counts.get("queued", 0),
+            "running": queue_counts.get("running", 0),
+            "completed": queue_counts.get("completed", 0),
+            "failed": queue_counts.get("failed", 0),
+            "cancelled": queue_counts.get("cancelled", 0),
+        },
+        "recent_jobs": [{
+            "id": job.id,
+            "assessment_id": job.assessment_id,
+            "type": job.job_type,
+            "status": job.status,
+            "attempt_count": job.attempt_count,
+            "max_attempts": job.max_attempts,
+            "created_at": job.created_at.isoformat() if job.created_at else None,
+            "heartbeat_at": job.heartbeat_at.isoformat() if job.heartbeat_at else None,
+            "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+            "last_error": job.last_error,
+        } for job in latest],
+    }
 
 
 @app.get("/api/health")
