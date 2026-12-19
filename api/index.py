@@ -106,7 +106,7 @@ class TargetIn(BaseModel):
         for value in values:
             path = value.strip()
             if (not path.startswith("/") or path.startswith("//") or
-                    any(char in path for char in ("\\\\", "?", "#")) or
+                    any(char in path for char in ("\\", "?", "#")) or
                     any(ord(char) < 32 for char in path)):
                 raise ValueError("Excluded paths must be absolute URL paths without query strings, fragments, or backslashes")
             if any(segment in (".", "..") for segment in path.split("/")):
