@@ -6,6 +6,7 @@ from io import BytesIO
 import ipaddress
 import os
 import re
+import secrets
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -1564,6 +1565,69 @@ def analytics_trends_v2(
         },
         "limitations": "Buckets represent record creation dates. Assessment status counts are current snapshots, not historical status-at-week-end. Findings are counted by finding creation date.",
     }
+
+
+@app.post("/api/v2/internal/cron/posture-snapshots")
+def scheduled_posture_snapshots_v2(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    """Vercel Cron entry point. Requires CRON_SECRET and stores one snapshot per workspace."""
+    cron_secret = os.getenv("CRON_SECRET", "")
+    if not cron_secret or not secrets.compare_digest(credentials.credentials, cron_secret):
+        raise HTTPException(status_code=401, detail="Invalid cron authorization")
+    workspaces = db.scalars(select(Workspace).order_by(Workspace.id.asc())).all()
+    captured = []
+    today = datetime.now(timezone.utc).date()
+    severity_points = {"critical": 10, "high": 7, "medium": 4, "low": 2, "info": 0}
+    confidence_factor = {"high": 1.0, "medium": 0.75, "low": 0.5}
+    for workspace in workspaces:
+        workspace_id = workspace.id
+        targets_total = db.scalar(select(func.count(Target.id)).where(Target.workspace_id == workspace_id)) or 0
+        assessments_total = db.scalar(select(func.count(Assessment.id)).where(Assessment.workspace_id == workspace_id)) or 0
+        findings = db.execute(
+            select(Finding.severity, Finding.confidence, Finding.status)
+            .where(Finding.workspace_id == workspace_id)
+        ).all()
+        severity_counts = {key: 0 for key in ("critical", "high", "medium", "low", "info")}
+        active_counts = {key: 0 for key in ("critical", "high", "medium", "low", "info")}
+        risk_points = 0.0
+        active_total = 0
+        for severity, confidence, status in findings:
+            key = severity if severity in severity_counts else "info"
+            severity_counts[key] += 1
+            if status in {"open", "confirmed"}:
+                active_total += 1
+                active_counts[key] += 1
+                risk_points += severity_points.get(severity, 0) * confidence_factor.get(confidence, 0.5)
+        plans = db.execute(
+            select(FindingRemediation.status, FindingRemediation.due_date)
+            .where(FindingRemediation.workspace_id == workspace_id)
+        ).all()
+        plan_counts = {key: 0 for key in ("planned", "in_progress", "submitted", "verified", "rejected")}
+        overdue = 0
+        for status, due_date in plans:
+            plan_counts[status] = plan_counts.get(status, 0) + 1
+            if status in {"planned", "in_progress", "submitted"} and due_date and due_date < today:
+                overdue += 1
+        metrics = {
+            "targets_total": targets_total, "assessments_total": assessments_total,
+            "findings_total": len(findings), "active_findings_total": active_total,
+            "severity_counts": severity_counts, "active_by_severity": active_counts,
+            "risk_points": round(risk_points, 2), "remediation_plans_total": len(plans),
+            "remediation_by_status": plan_counts, "overdue_active_remediation": overdue,
+            "capture_source": "scheduled_cron",
+            "methodology": "Heuristic risk points: critical=10, high=7, medium=4, low=2, info=0 multiplied by confidence high=1.0, medium=0.75, low=0.5. Only open/confirmed findings contribute.",
+        }
+        snapshot = SecurityPostureSnapshot(
+            id=str(uuid.uuid4()), workspace_id=workspace_id,
+            captured_by_user_id=None, captured_at=datetime.now(timezone.utc),
+            metrics=metrics,
+        )
+        db.add(snapshot)
+        captured.append({"workspace_id": workspace_id, "snapshot_id": snapshot.id})
+    db.commit()
+    return {"workspaces_processed": len(captured), "snapshots_created": len(captured), "snapshots": captured}
 
 
 @app.post("/api/v2/analytics/snapshots", status_code=201)
