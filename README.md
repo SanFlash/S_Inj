@@ -220,3 +220,12 @@ The console includes a **Finding recurrence intelligence** panel. This is a heur
 The authenticated endpoint `GET /api/v2/analytics/lifecycle` summarises recorded finding status transitions, counts findings moved from active to resolved, and detects a later transition from resolved back to open/confirmed for the same finding record. It also reports the number of remediation plans currently in verified/rejected states and the mean time from plan creation to its last update for those decided plans.
 
 The console displays these metrics and the recorded reopen events. Reopen detection depends on status history for the same finding row; a newly created finding with a similar fingerprint is not automatically linked. Remediation decision timing is not proof of fix time, and verified is a human review disposition rather than automatic proof that a vulnerability is fixed. Missing historical events cannot be reconstructed.
+
+
+### Remediation outcome intelligence and executive reporting
+
+The authenticated endpoint `GET /api/v2/analytics/remediation-effectiveness` compares each workspace remediation plan's current workflow status with the current status of its linked finding. It reports verified plans linked to resolved findings, verified plans whose findings remain active, rejected plans, active findings without a verified plan, and breakdowns by module and target.
+
+The authenticated endpoint `GET /api/v2/analytics/executive-report?format=json` returns a workspace-level JSON summary. Use `GET /api/v2/analytics/executive-report?format=pdf` to download the executive PDF summary. The console includes a **Remediation outcome intelligence** panel and a PDF download control.
+
+These metrics are workflow correlations, not proof of remediation effectiveness or causality. A verified remediation is a human review disposition. The report summarises passive/source-review records and workflow metadata; it is not an active penetration test, exploit validation, compliance attestation, or proof that a target is secure.
