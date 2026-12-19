@@ -107,3 +107,16 @@ The authenticated API now supports workspace-scoped evidence records and report 
 - All report and evidence queries are scoped to the authenticated workspace.
 
 Evidence is not a raw packet capture facility. Do not submit passwords, live tokens, payment data, personal data, or production customer records. Redaction is pattern-based and must not be treated as a guarantee that every secret or personal identifier is detected.
+
+
+### Worker queue foundation (control-plane only)
+
+Migration `0005_worker_jobs` adds a persistent PostgreSQL-backed job table. The reusable queue primitives are in `worker/queue.py`:
+
+- Claims one eligible job using a database row lock (`SKIP LOCKED` on PostgreSQL), with a bounded lease and unique lease token.
+- Supports worker heartbeats, completion, bounded retries with backoff, and terminal failure after the configured attempt limit.
+- Expired running leases can be reclaimed; stale lease tokens cannot complete or mutate a job.
+- Only `passive_preflight` and `source_review` job types are accepted. Arbitrary active probes are rejected.
+- Jobs are workspace-scoped and tied to one assessment. No user-provided executable payload is stored.
+
+This is queue infrastructure only. It is not yet connected to assessment creation, and no worker process, heartbeat service, or target network activity is enabled. PostgreSQL is required for reliable multi-worker row-lock semantics; SQLite is used only for functional tests. The worker must run as a separate long-lived service, never inside a Vercel Function.
