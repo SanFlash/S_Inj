@@ -694,6 +694,82 @@ def create_assessment_v2(
     }
 
 
+@app.get("/api/v2/assessments")
+def list_assessments_v2(
+    target_id: str | None = None,
+    status: str | None = Query(default=None, pattern="^(queued|running|completed|failed|cancelled)$"),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    filters = [Assessment.workspace_id == context["workspace_id"]]
+    if target_id:
+        filters.append(Assessment.target_id == target_id)
+    if status:
+        filters.append(Assessment.status == status)
+    total = db.scalar(select(func.count()).select_from(Assessment).where(*filters)) or 0
+    rows = db.scalars(
+        select(Assessment).where(*filters)
+        .order_by(Assessment.created_at.desc()).limit(limit).offset(offset)
+    ).all()
+    return {
+        "items": [{
+            "id": item.id, "target_id": item.target_id, "mode": item.mode,
+            "module": item.module, "status": item.status,
+            "created_at": item.created_at.isoformat() if item.created_at else None,
+        } for item in rows],
+        "total": total, "limit": limit, "offset": offset,
+    }
+
+
+@app.get("/api/v2/assessments/{assessment_id}")
+def get_assessment_v2(
+    assessment_id: str,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    assessment = db.scalar(select(Assessment).where(
+        Assessment.id == assessment_id,
+        Assessment.workspace_id == context["workspace_id"],
+    ))
+    if not assessment:
+        raise HTTPException(404, "Assessment not found")
+    return {
+        "id": assessment.id, "target_id": assessment.target_id,
+        "mode": assessment.mode, "module": assessment.module,
+        "status": assessment.status,
+        "created_at": assessment.created_at.isoformat() if assessment.created_at else None,
+    }
+
+
+@app.post("/api/v2/assessments/{assessment_id}/cancel")
+def cancel_assessment_v2(
+    assessment_id: str,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    require_role(context, "owner", "admin", "analyst")
+    assessment = db.scalar(select(Assessment).where(
+        Assessment.id == assessment_id,
+        Assessment.workspace_id == context["workspace_id"],
+    ))
+    if not assessment:
+        raise HTTPException(404, "Assessment not found")
+    if assessment.status != "queued":
+        raise HTTPException(409, "Only queued assessments can be cancelled")
+    assessment.status = "cancelled"
+    record_audit(db, context, "assessment_cancelled", "assessment", assessment.id)
+    db.commit()
+    db.refresh(assessment)
+    return {
+        "id": assessment.id, "target_id": assessment.target_id,
+        "mode": assessment.mode, "module": assessment.module,
+        "status": assessment.status,
+        "message": "Queued assessment intent cancelled. No scanner work was running.",
+    }
+
+
 @app.post("/api/v2/reviews/source", status_code=201)
 def create_source_review_v2(
     payload: SourceReviewIn,
