@@ -36,9 +36,20 @@ Enforce membership and role checks on every API request, not only in the browser
 
 ## Current integration status
 
-The repository now includes SQLAlchemy ORM foundations in `api/database.py`, PostgreSQL URL normalisation, and `/api/health/database` connectivity checks. Argon2id password hashing and signed access-token primitives are in `api/security.py`. They are **not yet connected to login endpoints or enforced across application APIs**. Existing targets, findings and audit records remain in process memory. Do not enter real customer data or treat this schema commit as a completed authentication release. The API integration, migrations/versioning, password hashing, login/session handling, tenant filters and automated access-control tests remain required.
+The repository includes Alembic migration infrastructure, SQLAlchemy identity/workspace models, database-backed `/api/auth/register` and `/api/auth/login`, short-lived JWT access tokens, Argon2id password hashing, `/api/auth/me`, and `/api/workspaces`. Existing targets, assessments, findings and audit endpoints are still process-memory based and are not yet protected by workspace RBAC. Do not treat authentication on these new identity endpoints as application-wide protection. Do not enter real customer data or treat this schema commit as a completed authentication release. The API integration, migrations/versioning, password hashing, login/session handling, tenant filters and automated access-control tests remain required.
 
 
 ## Runtime connection check
 
 Set `DATABASE_URL` in the deployment environment, then call `GET /api/health/database`. The endpoint returns only whether the database is configured and reachable; it never returns the connection string. The application does not create production tables automatically. Apply the schema/migrations separately using a privileged migration role.
+
+
+## Apply migrations
+
+Configure `DATABASE_URL` and run:
+
+```bash
+python -m alembic upgrade head
+```
+
+The initial migration creates identity and workspace tables only. It does not yet migrate target, assessment, finding or audit records. CI smoke-tests the migration against SQLite; production PostgreSQL provisioning still requires a controlled migration run and backup.
