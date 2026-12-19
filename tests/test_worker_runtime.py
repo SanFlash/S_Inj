@@ -1,3 +1,4 @@
+import pytest
 from api.database import Assessment, Target, WorkerJob, get_db
 from worker.runtime import process_passive_preflight
 from worker.queue import enqueue_job
