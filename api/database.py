@@ -149,6 +149,23 @@ class FindingRemediation(Base):
     )
 
 
+class FindingRemediationEvent(Base):
+    """Append-only history of remediation plan changes."""
+    __tablename__ = "finding_remediation_events"
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    finding_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("findings.id", ondelete="CASCADE"), nullable=False, index=True)
+    actor_user_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    previous_values: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    new_values: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (
+        CheckConstraint("event_type IN ('created','updated')", name="ck_remediation_event_type"),
+        Index("ix_remediation_events_workspace_finding_created", "workspace_id", "finding_id", "created_at"),
+    )
+
+
 class EvidenceRecord(Base):
     __tablename__ = "evidence_records"
     id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
