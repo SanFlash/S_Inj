@@ -26,7 +26,7 @@ pip install -r requirements.txt
 uvicorn api.index:app --reload
 ```
 
-Open `/docs` for the API schema and `/` for the service status.
+Open `/` for the SQLGuard dashboard and `/docs` for the API schema. The dashboard supports scoped target registration and records passive assessment requests; the scanner worker is not connected yet.
 
 ## Vercel
 
@@ -38,10 +38,16 @@ Configure `APP_ENV=production`, `DATABASE_URL`, and `SESSION_SECRET` in Vercel P
 
 Deploy `worker/` as a container to a long-running worker host. It is intentionally not bundled as a Vercel Function. Keep worker network egress allowlisted and restrict it to approved staging/lab targets.
 
+## Database foundation
+
+The initial PostgreSQL schema and RBAC policy are in `database/schema.sql` and `database/README.md`. They define workspaces, users, memberships, targets, assessment records, findings and audit events.
+
+**Important:** The deployed MVP still uses in-memory data. PostgreSQL is not connected, and login/RBAC enforcement is not yet implemented. Do not use this release for real customer data or production security assessments.
+
 ## Roadmap
 
-1. Target registration, authorisation and scope controls.
-2. Sanitised endpoint inventory and source-code checks.
-3. Safe assessment jobs and audit trails.
-4. Findings, remediation tracking and report generation.
-5. Dedicated worker integration and isolated test-lab support.
+1. Connect PostgreSQL and add versioned migrations.
+2. Implement login, secure password hashing, sessions and server-side RBAC enforcement.
+3. Add tenant-isolation and permission tests.
+4. Build safe passive source review and findings/remediation workflows.
+5. Integrate a separately hosted worker for explicitly approved lab/staging assessments.
