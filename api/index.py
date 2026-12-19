@@ -19,7 +19,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, SecurityPostureSnapshot, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
 from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
@@ -1563,6 +1563,107 @@ def analytics_trends_v2(
             "findings_created": len(findings),
         },
         "limitations": "Buckets represent record creation dates. Assessment status counts are current snapshots, not historical status-at-week-end. Findings are counted by finding creation date.",
+    }
+
+
+@app.post("/api/v2/analytics/snapshots", status_code=201)
+def create_posture_snapshot_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Capture a point-in-time workspace security posture record."""
+    require_role(context, "owner", "admin")
+    workspace_id = context["workspace_id"]
+    targets_total = db.scalar(select(func.count(Target.id)).where(Target.workspace_id == workspace_id)) or 0
+    assessments_total = db.scalar(select(func.count(Assessment.id)).where(Assessment.workspace_id == workspace_id)) or 0
+    findings = db.execute(
+        select(Finding.severity, Finding.confidence, Finding.status)
+        .where(Finding.workspace_id == workspace_id)
+    ).all()
+    severity_counts = {key: 0 for key in ("critical", "high", "medium", "low", "info")}
+    active_counts = {key: 0 for key in ("critical", "high", "medium", "low", "info")}
+    severity_points = {"critical": 10, "high": 7, "medium": 4, "low": 2, "info": 0}
+    confidence_factor = {"high": 1.0, "medium": 0.75, "low": 0.5}
+    risk_points = 0.0
+    active_total = 0
+    for severity, confidence, status in findings:
+        key = severity if severity in severity_counts else "info"
+        severity_counts[key] += 1
+        if status in {"open", "confirmed"}:
+            active_total += 1
+            active_counts[key] += 1
+            risk_points += severity_points.get(severity, 0) * confidence_factor.get(confidence, 0.5)
+    remediation_rows = db.execute(
+        select(FindingRemediation.status, FindingRemediation.due_date)
+        .where(FindingRemediation.workspace_id == workspace_id)
+    ).all()
+    remediation_by_status = {key: 0 for key in ("planned", "in_progress", "submitted", "verified", "rejected")}
+    today = datetime.now(timezone.utc).date()
+    overdue_active = 0
+    for status, due_date in remediation_rows:
+        remediation_by_status[status] = remediation_by_status.get(status, 0) + 1
+        if status in {"planned", "in_progress", "submitted"} and due_date and due_date < today:
+            overdue_active += 1
+    metrics = {
+        "targets_total": targets_total,
+        "assessments_total": assessments_total,
+        "findings_total": len(findings),
+        "active_findings_total": active_total,
+        "severity_counts": severity_counts,
+        "active_by_severity": active_counts,
+        "risk_points": round(risk_points, 2),
+        "remediation_plans_total": len(remediation_rows),
+        "remediation_by_status": remediation_by_status,
+        "overdue_active_remediation": overdue_active,
+        "methodology": "Risk points use severity weights critical=10, high=7, medium=4, low=2, info=0 multiplied by confidence high=1.0, medium=0.75, low=0.5. Only open/confirmed findings contribute.",
+    }
+    snapshot = SecurityPostureSnapshot(
+        id=str(uuid.uuid4()),
+        workspace_id=workspace_id,
+        captured_by_user_id=context["user"].id,
+        metrics=metrics,
+    )
+    db.add(snapshot)
+    record_audit(db, context, "analytics.snapshot_created", "security_posture_snapshot", snapshot.id, {
+        "active_findings_total": active_total, "risk_points": round(risk_points, 2),
+    })
+    db.commit()
+    db.refresh(snapshot)
+    return {
+        "id": snapshot.id,
+        "workspace_id": workspace_id,
+        "captured_at": snapshot.captured_at.isoformat() if snapshot.captured_at else None,
+        "metrics": snapshot.metrics,
+    }
+
+
+@app.get("/api/v2/analytics/snapshots")
+def list_posture_snapshots_v2(
+    days: int = Query(default=365, ge=1, le=730),
+    limit: int = Query(default=100, ge=1, le=500),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Return saved workspace posture snapshots in chronological order."""
+    start = datetime.now(timezone.utc) - timedelta(days=days)
+    rows = db.scalars(
+        select(SecurityPostureSnapshot)
+        .where(
+            SecurityPostureSnapshot.workspace_id == context["workspace_id"],
+            SecurityPostureSnapshot.captured_at >= start,
+        )
+        .order_by(SecurityPostureSnapshot.captured_at.asc(), SecurityPostureSnapshot.id.asc())
+        .limit(limit)
+    ).all()
+    return {
+        "window_days": days,
+        "snapshots_total": len(rows),
+        "snapshots": [{
+            "id": item.id,
+            "captured_at": item.captured_at.isoformat() if item.captured_at else None,
+            "metrics": item.metrics,
+        } for item in rows],
+        "limitations": "Snapshots begin only when explicitly captured after this feature is deployed. Historical posture before the first snapshot cannot be reconstructed. Changes between snapshots are not continuous monitoring.",
     }
 
 
