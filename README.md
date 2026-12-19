@@ -43,7 +43,7 @@ GitHub Actions runs the same test suite on pushes and pull requests to `main`. T
 
 Import this repository into Vercel and deploy with the default Python/FastAPI detection. The app exports `app` from `api/index.py`.
 
-Configure `APP_ENV=production`, `DATABASE_URL`, and `SESSION_SECRET` in Vercel Project Environment Variables before enabling persistent features. Never commit secrets.
+Configure `APP_ENV=production`, `DATABASE_URL`, and `SESSION_SECRET` in Vercel Project Environment Variables. `/api/health/database` reports whether the database is configured and can execute a simple connectivity check. Never commit secrets.
 
 ## Worker
 
@@ -53,12 +53,12 @@ Deploy `worker/` as a container to a long-running worker host. It is intentional
 
 The initial PostgreSQL schema and RBAC policy are in `database/schema.sql` and `database/README.md`. They define workspaces, users, memberships, targets, assessment records, findings and audit events.
 
-**Important:** The deployed MVP still uses in-memory data. PostgreSQL is not connected, and login/RBAC enforcement is not yet implemented. Do not use this release for real customer data or production security assessments.
+**Important:** The API now includes a SQLAlchemy PostgreSQL connection foundation, user/workspace/membership ORM models, Argon2id password-hashing and signed-token primitives, and a database connectivity health endpoint. These primitives are not yet wired into login routes or enforced on the existing target/finding endpoints. Existing operational data still uses in-memory stores. Do not use this release for real customer data or production security assessments. Do not use this release for real customer data or production security assessments.
 
 ## Roadmap
 
-1. Connect PostgreSQL and add versioned migrations.
-2. Implement login, secure password hashing, sessions and server-side RBAC enforcement.
+1. Add versioned Alembic migrations and connect persistent targets/findings/audit storage.
+2. Wire Argon2id and signed sessions into login routes, then enforce server-side RBAC on every protected endpoint.
 3. Add tenant-isolation and permission tests.
 4. Build safe passive source review and findings/remediation workflows.
 5. Integrate a separately hosted worker for explicitly approved lab/staging assessments.
