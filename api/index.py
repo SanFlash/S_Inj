@@ -1586,9 +1586,10 @@ def analytics_recurrence_v2(
         )
         .join(Target, Target.id == Finding.target_id)
         .where(*filters)
-        .order_by(Finding.created_at.asc(), Finding.id.asc())
+        .order_by(Finding.created_at.desc(), Finding.id.desc())
         .limit(limit)
     ).all()
+    rows.reverse()
     grouped = {}
     for row in rows:
         (
