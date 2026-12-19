@@ -1345,6 +1345,55 @@ def analytics_overview_v2(
     }
 
 
+@app.get("/api/v2/analytics/remediation")
+def remediation_analytics_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Current-state remediation SLA metrics; historical durations are not inferred."""
+    today = datetime.now(timezone.utc).date()
+    due_soon_date = today + timedelta(days=7)
+    rows = db.scalars(select(FindingRemediation).where(
+        FindingRemediation.workspace_id == context["workspace_id"]
+    )).all()
+    counts = {key: 0 for key in ("planned", "in_progress", "submitted", "verified", "rejected")}
+    overdue = due_soon = unassigned = active = 0
+    overdue_items = []
+    for item in rows:
+        counts[item.status] = counts.get(item.status, 0) + 1
+        is_open_plan = item.status in {"planned", "in_progress", "submitted"}
+        if not is_open_plan:
+            continue
+        active += 1
+        if item.assigned_to_user_id is None:
+            unassigned += 1
+        if item.due_date and item.due_date < today:
+            overdue += 1
+            overdue_items.append({
+                "finding_id": item.finding_id,
+                "status": item.status,
+                "due_date": item.due_date.isoformat(),
+                "assigned_to_user_id": item.assigned_to_user_id,
+            })
+        elif item.due_date and today <= item.due_date <= due_soon_date:
+            due_soon += 1
+    total = len(rows)
+    decided = counts["verified"] + counts["rejected"]
+    return {
+        "as_of_date": today.isoformat(),
+        "due_soon_window_days": 7,
+        "plans_total": total,
+        "active_plans": active,
+        "by_status": counts,
+        "overdue_active": overdue,
+        "due_within_7_days_active": due_soon,
+        "unassigned_active": unassigned,
+        "decision_rate_percent": round((decided / total) * 100, 1) if total else 0.0,
+        "overdue_items": overdue_items[:50],
+        "limitations": "Current-state counts only. No historical time-in-status, SLA breach duration, or remediation effectiveness is inferred.",
+    }
+
+
 @app.get("/api/v2/audit")
 def audit_log_v2(
     action: str | None = Query(default=None, max_length=120),
