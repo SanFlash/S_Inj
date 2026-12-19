@@ -55,6 +55,12 @@ The initial PostgreSQL schema and RBAC policy are in `database/schema.sql` and `
 
 **Important:** The API includes Alembic migrations, database-backed registration/login, Argon2id password hashing, short-lived JWTs, and authenticated workspace-scoped operational API v2 endpoints. The unversioned legacy endpoints remain in-memory demo routes and must not be exposed to production traffic.
 
+### Authentication hardening
+
+The current authentication migration adds a persistent failed-login counter, a 15-minute account lock after five consecutive failed password attempts, and a per-user token version. Successful login clears the failed-attempt counter. `POST /api/auth/logout` increments the token version and revokes all previously issued access tokens for that account; `POST /api/auth/change-password` verifies the current password, updates the Argon2id hash, and revokes existing sessions. Users must sign in again after password change or logout.
+
+The lockout is account-based and stored in PostgreSQL, so it survives serverless instance changes. It is not a substitute for edge/IP rate limiting, CAPTCHA or monitoring. Password recovery and email verification are not implemented because no verified email delivery provider is configured.
+
 ### Workspace administration
 
 The authenticated console is available at `/api/console`. Workspace owners can list members, add an already-registered SQLGuard account by email, change its workspace role, and remove membership through the `/api/v2/members` endpoints. The last owner cannot be demoted or removed. Members can switch between workspaces they already belong to using `POST /api/workspaces/{workspace_id}/switch`, which issues a new short-lived workspace-scoped access token.
