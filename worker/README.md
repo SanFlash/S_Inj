@@ -29,3 +29,10 @@ python -m worker.runtime --once
 Set `WORKER_ID` to a unique stable identifier per worker. The API creates a passive preflight job transactionally when an assessment is requested; cancelling a queued assessment cancels its queued job.
 
 The current handler checks only persisted assessment/target workspace association, authorisation reference, and exact hostname membership in the stored approved scope. It performs no DNS lookup, network connection, crawling, SQL execution, or injection testing. A completed assessment currently means preflight metadata validation completed, not a vulnerability scan. The worker must not be exposed as an HTTP endpoint. Use a separate long-running container with PostgreSQL row-lock support.
+
+
+## Worker monitoring
+
+Migration `0006_worker_instances` adds a heartbeat registry. The runtime records a heartbeat each polling cycle and records its last claimed job. On graceful Ctrl+C or one-shot exit, the worker marks itself offline. Abrupt termination is detected as stale after 90 seconds.
+
+The authenticated workspace endpoint `GET /api/v2/worker/health` returns aggregate fleet online/stale counts and current-workspace job counts/recent job details. The console renders these values in its Worker Operations panel. It deliberately does not expose worker identifiers across workspaces.
