@@ -98,3 +98,26 @@ def test_evidence_endpoints_require_authentication(authenticated_db_client):
         "assessment_id": "00000000-0000-0000-0000-000000000000",
         "kind": "note", "title": "Evidence", "content": "Private",
     }).status_code == 401
+
+
+def test_assessment_pdf_report_download(authenticated_db_client):
+    client = authenticated_db_client
+    owner = register(client, "pdf-report@example.test")
+    target_id = create_target(client, owner, "QA Payments")
+    review = client.post("/api/v2/reviews/source", headers=owner, json={
+        "target_id": target_id,
+        "module": "payments",
+        "filename": "payment_repo.py",
+        "source": 'cursor.execute(f"SELECT * FROM payments WHERE id = {payment_id}")',
+    })
+    assert review.status_code == 201
+    assessment_id = review.json()["assessment_id"]
+    response = client.get(
+        "/api/v2/assessments/" + assessment_id + "/report?format=pdf",
+        headers=owner,
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/pdf")
+    assert response.content.startswith(b"%PDF-")
+    assert "attachment;" in response.headers["content-disposition"]
+    assert len(response.content) > 500
