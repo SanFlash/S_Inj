@@ -53,7 +53,7 @@ Deploy `worker/` as a container to a long-running worker host. It is intentional
 
 The initial PostgreSQL schema and RBAC policy are in `database/schema.sql` and `database/README.md`. They define workspaces, users, memberships, targets, assessment records, findings and audit events.
 
-**Important:** The API now includes Alembic migration infrastructure, database-backed registration and login endpoints, Argon2id password hashing, short-lived signed access tokens, authenticated identity and workspace-list endpoints, and a database connectivity health check. Existing targets, findings and audit records still use in-memory stores and are not yet protected by workspace-level authorization. Do not use this release for real customer data or production security assessments. Do not use this release for real customer data or production security assessments. Do not use this release for real customer data or production security assessments.
+**Important:** The API includes Alembic migrations, database-backed registration/login, Argon2id password hashing, short-lived JWTs, and authenticated workspace-scoped operational API v2 endpoints. The unversioned legacy endpoints remain in-memory demo routes and must not be exposed to production traffic.
 
 ## Roadmap
 
@@ -63,3 +63,10 @@ The initial PostgreSQL schema and RBAC policy are in `database/schema.sql` and `
 3. Add tenant-isolation and permission tests.
 4. Build safe passive source review and findings/remediation workflows.
 5. Integrate a separately hosted worker for explicitly approved lab/staging assessments.
+
+
+## Authenticated workspace API v2
+
+After configuring `DATABASE_URL` and `SESSION_SECRET`, apply migrations using `python -m alembic upgrade head`. Register a user with `POST /api/auth/register`, then pass the returned bearer token to the `/api/v2` endpoints. API v2 persists targets, assessment intents, source-review findings and audit events in PostgreSQL and scopes every query to the authenticated workspace. See [database/README.md](database/README.md) for role permissions and migration details.
+
+The legacy unversioned routes remain for local demo compatibility only. Disable them or place the app behind an explicit production route policy before public deployment.
