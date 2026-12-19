@@ -18,7 +18,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
 from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
@@ -1182,6 +1182,20 @@ def upsert_finding_remediation_v2(
         FindingRemediation.workspace_id == context["workspace_id"],
     ))
     now = datetime.now(timezone.utc)
+    clean_notes = payload.notes.strip() if payload.notes and payload.notes.strip() else None
+    previous = None if item is None else {
+        "assigned_to_user_id": item.assigned_to_user_id,
+        "due_date": item.due_date.isoformat() if item.due_date else None,
+        "status": item.status,
+        "notes": item.notes,
+    }
+    current = {
+        "assigned_to_user_id": payload.assigned_to_user_id,
+        "due_date": payload.due_date.isoformat() if payload.due_date else None,
+        "status": payload.status,
+        "notes": clean_notes,
+    }
+    changed = previous is None or previous != current
     if item is None:
         item = FindingRemediation(
             id=str(uuid.uuid4()),
@@ -1194,17 +1208,58 @@ def upsert_finding_remediation_v2(
     item.assigned_to_user_id = payload.assigned_to_user_id
     item.due_date = payload.due_date
     item.status = payload.status
-    item.notes = payload.notes.strip() if payload.notes and payload.notes.strip() else None
+    item.notes = clean_notes
     item.updated_by_user_id = context["user"].id
     item.updated_at = now
-    record_audit(db, context, "finding_remediation_updated", "finding", finding_id, {
-        "status": payload.status,
-        "assigned": bool(payload.assigned_to_user_id),
-        "has_due_date": payload.due_date is not None,
-    })
+    if changed:
+        db.add(FindingRemediationEvent(
+            id=str(uuid.uuid4()),
+            workspace_id=context["workspace_id"],
+            finding_id=finding_id,
+            actor_user_id=context["user"].id,
+            event_type="created" if previous is None else "updated",
+            previous_values=previous,
+            new_values=current,
+            created_at=now,
+        ))
+        record_audit(db, context, "finding_remediation_updated", "finding", finding_id, {
+            "status": payload.status,
+            "assigned": bool(payload.assigned_to_user_id),
+            "has_due_date": payload.due_date is not None,
+        })
     db.commit()
     db.refresh(item)
     return remediation_to_dict(item)
+
+
+@app.get("/api/v2/findings/{finding_id}/remediation/history")
+def get_finding_remediation_history_v2(
+    finding_id: str,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    finding = db.scalar(select(Finding).where(
+        Finding.id == finding_id,
+        Finding.workspace_id == context["workspace_id"],
+    ))
+    if finding is None:
+        raise HTTPException(404, "Finding not found")
+    events = db.scalars(select(FindingRemediationEvent).where(
+        FindingRemediationEvent.finding_id == finding_id,
+        FindingRemediationEvent.workspace_id == context["workspace_id"],
+    ).order_by(FindingRemediationEvent.created_at.asc(), FindingRemediationEvent.id.asc())).all()
+    return {
+        "finding_id": finding_id,
+        "items": [{
+            "id": event.id,
+            "event_type": event.event_type,
+            "previous_values": event.previous_values,
+            "new_values": event.new_values,
+            "actor_user_id": event.actor_user_id,
+            "created_at": event.created_at.isoformat() if event.created_at else None,
+        } for event in events],
+        "total": len(events),
+    }
 
 
 @app.get("/api/v2/analytics/overview")
