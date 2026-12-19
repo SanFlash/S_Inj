@@ -1085,6 +1085,55 @@ def audit_log_v2(
     } for item in rows]
 
 
+@app.post("/api/v2/worker/jobs/{job_id}/retry")
+def retry_worker_job_v2(
+    job_id: str,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Manually requeue one terminally failed job; never changes its approved scope."""
+    require_role(context, "owner", "admin")
+    job = db.scalar(select(WorkerJob).where(
+        WorkerJob.id == job_id,
+        WorkerJob.workspace_id == context["workspace_id"],
+    ))
+    if job is None:
+        raise HTTPException(404, "Worker job not found")
+    if job.status != "failed":
+        raise HTTPException(409, "Only failed jobs can be manually retried")
+    assessment = db.scalar(select(Assessment).where(
+        Assessment.id == job.assessment_id,
+        Assessment.workspace_id == context["workspace_id"],
+    ))
+    if assessment is None:
+        raise HTTPException(409, "Associated assessment is unavailable")
+    if assessment.status == "cancelled":
+        raise HTTPException(409, "Cancelled assessments cannot be retried")
+    previous_attempts = job.attempt_count
+    job.status = "queued"
+    job.attempt_count = 0
+    job.available_at = datetime.now(timezone.utc)
+    job.finished_at = None
+    job.lease_owner = None
+    job.lease_token = None
+    job.lease_expires_at = None
+    assessment.status = "queued"
+    record_audit(
+        db, context, "worker_job_manually_retried", "worker_job", job.id,
+        {"previous_attempt_count": previous_attempts, "job_type": job.job_type},
+    )
+    db.commit()
+    db.refresh(job)
+    return {
+        "id": job.id,
+        "assessment_id": job.assessment_id,
+        "status": job.status,
+        "attempt_count": job.attempt_count,
+        "max_attempts": job.max_attempts,
+        "message": "Job requeued. The worker will repeat the same passive metadata preflight; no target network probes are performed.",
+    }
+
+
 @app.get("/api/v2/worker/health")
 def worker_health_v2(
     context: dict[str, Any] = Depends(authenticated_context),
