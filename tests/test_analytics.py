@@ -456,3 +456,59 @@ def test_governance_analytics_is_workspace_scoped_and_requires_authentication(au
     assert other.status_code == 200
     assert other.json()["active_findings_total"] == 0
     assert client.get("/api/v2/analytics/governance").status_code == 401
+
+
+def test_security_posture_snapshot_captures_and_returns_historical_metrics(authenticated_db_client):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "posture-snapshot-owner@example.test")
+    target = client.post("/api/v2/targets", headers=headers, json={
+        "name": "Snapshot QA Target", "url": "https://snapshot-qa.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-SNAPSHOT",
+        "scope_hosts": ["snapshot-qa.example.test"], "excluded_paths": [],
+    })
+    assert target.status_code == 201
+    review = client.post("/api/v2/reviews/source", headers=headers, json={
+        "target_id": target.json()["id"], "module": "sportsbook",
+        "filename": "snapshot_bets.py",
+        "source": 'cursor.execute(f"SELECT * FROM bets WHERE id={bet_id}")',
+    })
+    assert review.status_code == 201
+
+    created = client.post("/api/v2/analytics/snapshots", headers=headers)
+    assert created.status_code == 201
+    metrics = created.json()["metrics"]
+    assert metrics["targets_total"] == 1
+    assert metrics["findings_total"] == 1
+    assert metrics["active_findings_total"] == 1
+    assert metrics["active_by_severity"]["high"] == 1
+    assert metrics["risk_points"] == 7.0
+
+    resolved = client.patch("/api/v2/findings/" + review.json()["findings"][0]["id"], headers=headers, json={
+        "status": "resolved", "note": "Reviewed fix",
+    })
+    assert resolved.status_code == 200
+    second = client.post("/api/v2/analytics/snapshots", headers=headers)
+    assert second.status_code == 201
+    assert second.json()["metrics"]["active_findings_total"] == 0
+
+    history = client.get("/api/v2/analytics/snapshots?days=365", headers=headers)
+    assert history.status_code == 200
+    assert history.json()["snapshots_total"] == 2
+    assert history.json()["snapshots"][0]["metrics"]["active_findings_total"] == 1
+    assert history.json()["snapshots"][1]["metrics"]["active_findings_total"] == 0
+    assert "cannot be reconstructed" in history.json()["limitations"]
+
+
+def test_security_posture_snapshots_are_workspace_scoped_and_capture_requires_admin(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "snapshot-scope-a@example.test")
+    headers_b = _analytics_workspace(client, "snapshot-scope-b@example.test")
+    created = client.post("/api/v2/analytics/snapshots", headers=headers_a)
+    assert created.status_code == 201
+    own = client.get("/api/v2/analytics/snapshots", headers=headers_a)
+    other = client.get("/api/v2/analytics/snapshots", headers=headers_b)
+    assert own.status_code == 200
+    assert own.json()["snapshots_total"] == 1
+    assert other.status_code == 200
+    assert other.json()["snapshots_total"] == 0
+    assert client.get("/api/v2/analytics/snapshots").status_code == 401
