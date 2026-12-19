@@ -170,6 +170,8 @@ def test_passive_source_review_detects_interpolated_sql_patterns():
     }
     assert all(item["severity"] == "high" for item in data["findings"])
     assert all(item["line"] in (1, 2, 3) for item in data["findings"])
+    assert all(item["cwe"] == "CWE-89" for item in data["findings"])
+    assert all(item["target_id"] == target_id for item in data["findings"])
 
 
 def test_passive_source_review_does_not_flag_parameterised_query():
@@ -200,4 +202,63 @@ def test_passive_source_review_rejects_oversized_source():
         "/api/reviews/source",
         json={"target_id": target.json()["id"], "source": "x" * 50001},
     )
+    assert response.status_code == 422
+
+
+
+def test_findings_filters_and_pagination():
+    target = register_target()
+    response = client.post(
+        "/api/reviews/source",
+        json={
+            "target_id": target.json()["id"],
+            "module": "wallet",
+            "filename": "wallet.py",
+            "source": 'cursor.execute(f"SELECT balance FROM wallets WHERE id = {wallet_id}")',
+        },
+    )
+    assert response.status_code == 201
+    result = client.get("/api/findings?module=wallet&status=open&limit=1&offset=0")
+    assert result.status_code == 200
+    data = result.json()
+    assert data["total"] == 1
+    assert len(data["items"]) == 1
+    assert data["items"][0]["module"] == "wallet"
+
+
+def test_finding_status_update_is_audited():
+    target = register_target()
+    review = client.post(
+        "/api/reviews/source",
+        json={
+            "target_id": target.json()["id"],
+            "filename": "unsafe.py",
+            "source": 'cursor.execute(f"SELECT {value}")',
+        },
+    )
+    finding_id = review.json()["findings"][0]["id"]
+    response = client.patch(
+        f"/api/findings/{finding_id}",
+        json={"status": "false_positive"},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "false_positive"
+    assert any("finding_status_changed:open_to_false_positive" in event["action"] for event in AUDIT)
+
+
+def test_finding_status_update_rejects_invalid_status():
+    response = client.patch("/api/findings/missing", json={"status": "deleted"})
+    assert response.status_code == 422
+
+
+def test_finding_status_update_returns_404_for_unknown_finding():
+    response = client.patch(
+        "/api/findings/missing",
+        json={"status": "resolved"},
+    )
+    assert response.status_code == 404
+
+
+def test_findings_limit_is_bounded():
+    response = client.get("/api/findings?limit=501")
     assert response.status_code == 422
