@@ -1567,7 +1567,7 @@ def analytics_trends_v2(
     }
 
 
-@app.post("/api/v2/internal/cron/posture-snapshots")
+@app.get("/api/v2/internal/cron/posture-snapshots")
 def scheduled_posture_snapshots_v2(
     credentials: HTTPAuthorizationCredentials = Depends(bearer),
     db: Session = Depends(get_db),
