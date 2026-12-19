@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, HttpUrl, field_validator
@@ -130,6 +130,9 @@ SOURCE_RULES = [
         "id": "SG-SQL-001",
         "title": "Interpolated f-string passed to SQL execution",
         "severity": "high",
+        "confidence": "high",
+        "category": "unsafe_query_construction",
+        "cwe": "CWE-89",
         "pattern": re.compile(r"\b(?:execute|executemany)\s*\(\s*f[\"']", re.IGNORECASE),
         "remediation": "Use a parameterised query and pass values separately through the database driver's parameter binding API.",
     },
@@ -137,6 +140,9 @@ SOURCE_RULES = [
         "id": "SG-SQL-002",
         "title": "String concatenation near SQL execution",
         "severity": "high",
+        "confidence": "medium",
+        "category": "unsafe_query_construction",
+        "cwe": "CWE-89",
         "pattern": re.compile(r"\b(?:execute|executemany)\s*\([^\n]*(?:\+|\.format\s*\()", re.IGNORECASE),
         "remediation": "Do not build SQL statements by concatenating or formatting input. Use placeholders and bound parameters.",
     },
@@ -144,6 +150,9 @@ SOURCE_RULES = [
         "id": "SG-SQL-003",
         "title": "Template interpolation passed to query execution",
         "severity": "high",
+        "confidence": "medium",
+        "category": "unsafe_query_construction",
+        "cwe": "CWE-89",
         "pattern": re.compile(r"\.query\s*\(\s*[\x60][^\n]*\$\{", re.IGNORECASE),
         "remediation": "Replace interpolated template strings with the database client's parameterised query interface.",
     },
@@ -161,6 +170,9 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
                     "rule_id": rule["id"],
                     "title": rule["title"],
                     "severity": rule["severity"],
+                    "confidence": rule["confidence"],
+                    "category": rule["category"],
+                    "cwe": rule["cwe"],
                     "module": module,
                     "filename": filename,
                     "line": line_number,
@@ -170,6 +182,10 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 })
     return findings
+
+
+class FindingStatusIn(BaseModel):
+    status: str = Field(pattern="^(open|confirmed|false_positive|resolved)$")
 
 
 class AssessmentIn(BaseModel):
@@ -261,6 +277,10 @@ def create_source_review(payload: SourceReviewIn):
     if payload.target_id not in TARGETS:
         raise HTTPException(404, "Target not found")
     results = review_source(payload.source, payload.filename, payload.module)
+    for finding in results:
+        finding["target_id"] = payload.target_id
+    if len(FINDINGS) + len(results) > 5000:
+        raise HTTPException(429, "Finding store limit reached; clear or persist findings before retrying")
     FINDINGS.extend(results)
     log_event("source_review_completed", payload.target_id)
     return {
@@ -275,8 +295,38 @@ def create_source_review(payload: SourceReviewIn):
 
 
 @app.get("/api/findings")
-def list_findings():
-    return FINDINGS
+def list_findings(
+    target_id: str | None = None,
+    severity: str | None = Query(default=None, pattern="^(critical|high|medium|low|info)$"),
+    status: str | None = Query(default=None, pattern="^(open|confirmed|false_positive|resolved)$"),
+    module: str | None = Query(default=None, pattern="^(general|sportsbook|casino|player_management|wallet|payments|bonus_engine|backoffice|api)$"),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
+    items = FINDINGS
+    if target_id:
+        items = [item for item in items if item.get("target_id") == target_id]
+    if severity:
+        items = [item for item in items if item.get("severity") == severity]
+    if status:
+        items = [item for item in items if item.get("status") == status]
+    if module:
+        items = [item for item in items if item.get("module") == module]
+    total = len(items)
+    return {"items": items[offset:offset + limit], "total": total, "limit": limit, "offset": offset}
+
+
+@app.patch("/api/findings/{finding_id}")
+def update_finding_status(finding_id: str, payload: FindingStatusIn):
+    finding = next((item for item in FINDINGS if item["id"] == finding_id), None)
+    if finding is None:
+        raise HTTPException(404, "Finding not found")
+    previous = finding["status"]
+    finding["status"] = payload.status
+    finding["updated_at"] = datetime.now(timezone.utc).isoformat()
+    log_event("finding_status_changed:" + previous + "_to_" + payload.status, finding.get("target_id"))
+    return finding
+
 
 @app.get("/api/audit")
 def audit_log():
