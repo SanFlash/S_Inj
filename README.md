@@ -243,3 +243,12 @@ This endpoint is not a developer productivity or performance score. It reports c
 The authenticated endpoint `GET /api/v2/analytics/governance` returns a workspace-scoped priority queue of active findings. It considers severity, confidence, overdue remediation, missing active remediation, unassigned work, upcoming due dates, and whether the target is marked production. The `limit` query parameter controls the returned queue size (1–500).
 
 The console includes a **Security governance & priority queue** panel. The executive report now includes governance summary metrics and the prioritisation limitations. Scores are transparent workflow heuristics, not CVSS, exploitability, business-impact, or compliance ratings. No automatic status changes or notifications are triggered.
+
+
+### Historical security posture snapshots
+
+Migration `0010_security_posture_snapshots` adds persistent workspace-scoped posture snapshots. Workspace owners and admins can capture a point-in-time baseline with `POST /api/v2/analytics/snapshots`. Authenticated workspace members can view the recorded timeline with `GET /api/v2/analytics/snapshots?days=365&limit=100`.
+
+Each snapshot stores target and assessment totals, total and active findings, severity distribution, heuristic risk points, remediation plan status counts, and overdue active remediation. The console includes a **Historical security posture** panel and a manual **Capture current posture snapshot** action.
+
+Snapshots are manual and are not continuous monitoring. Historical posture before the first capture cannot be reconstructed. Compare snapshots as recorded point-in-time indicators; they do not prove exploitability, remediation effectiveness, or compliance. Migration 0010 must be applied to the configured database before using these endpoints.
