@@ -41,3 +41,10 @@ The authenticated workspace endpoint `GET /api/v2/worker/health` returns aggrega
 ### Manual failed-job retry
 
 Workspace owners and admins can manually requeue a terminally failed job with `POST /api/v2/worker/jobs/{job_id}/retry`. The action is workspace-scoped and audit-logged. It resets the attempt counter and lease fields, restores the associated non-cancelled assessment to queued, and preserves the previous error text for troubleshooting. Only failed jobs can be retried; running, queued, completed, and cancelled jobs are rejected. The retry repeats the same approved passive metadata preflight and does not enable target network activity. The console exposes this control beside failed jobs.
+
+
+### Assessment intelligence and workspace analytics
+
+Authenticated `GET /api/v2/analytics/overview` returns workspace-scoped target, assessment, source-review, evidence and finding totals, plus findings grouped by severity, disposition, confidence and module. It also returns assessment lifecycle counts.
+
+The endpoint includes a transparent heuristic risk-points indicator for open and confirmed findings: severity weights (critical 10, high 7, medium 4, low 2, info 0) multiplied by confidence factors (high 1.0, medium 0.75, low 0.5). This is an internal triage aid only; it is not CVSS, an exploitability assessment, or a compliance score. The workspace console displays the metrics in its Assessment Intelligence panel. All underlying records are restricted to the authenticated workspace.
