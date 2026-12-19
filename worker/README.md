@@ -36,3 +36,8 @@ The current handler checks only persisted assessment/target workspace associatio
 Migration `0006_worker_instances` adds a heartbeat registry. The runtime records a heartbeat each polling cycle and records its last claimed job. On graceful Ctrl+C or one-shot exit, the worker marks itself offline. Abrupt termination is detected as stale after 90 seconds.
 
 The authenticated workspace endpoint `GET /api/v2/worker/health` returns aggregate fleet online/stale counts and current-workspace job counts/recent job details. The console renders these values in its Worker Operations panel. It deliberately does not expose worker identifiers across workspaces.
+
+
+### Manual failed-job retry
+
+Workspace owners and admins can manually requeue a terminally failed job with `POST /api/v2/worker/jobs/{job_id}/retry`. The action is workspace-scoped and audit-logged. It resets the attempt counter and lease fields, restores the associated non-cancelled assessment to queued, and preserves the previous error text for troubleshooting. Only failed jobs can be retried; running, queued, completed, and cancelled jobs are rejected. The retry repeats the same approved passive metadata preflight and does not enable target network activity. The console exposes this control beside failed jobs.
