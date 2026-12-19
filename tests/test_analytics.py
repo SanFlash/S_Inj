@@ -396,3 +396,63 @@ def test_team_workload_analytics_is_workspace_scoped_and_requires_authentication
     assert other.status_code == 200
     assert other.json()["plans_total"] == 0
     assert client.get("/api/v2/analytics/team-workload").status_code == 401
+
+
+def test_governance_analytics_prioritises_overdue_and_unplanned_active_findings(authenticated_db_client):
+    from datetime import date, timedelta
+
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "governance-owner@example.test")
+    finding_ids = []
+    for index in range(2):
+        target = client.post("/api/v2/targets", headers=headers, json={
+            "name": f"Governance Target {index}",
+            "url": f"https://governance-{index}.example.test",
+            "environment": "qa", "authorisation_reference": f"AUTH-GOV-{index}",
+            "scope_hosts": [f"governance-{index}.example.test"], "excluded_paths": [],
+        })
+        review = client.post("/api/v2/reviews/source", headers=headers, json={
+            "target_id": target.json()["id"], "module": "sportsbook",
+            "filename": f"bets_{index}.py",
+            "source": 'cursor.execute(f"SELECT * FROM bets WHERE id={bet_id}")',
+        })
+        finding_ids.append(review.json()["findings"][0]["id"])
+    plan = client.put("/api/v2/findings/" + finding_ids[0] + "/remediation", headers=headers, json={
+        "status": "in_progress", "due_date": (date.today() - timedelta(days=2)).isoformat(),
+    })
+    assert plan.status_code == 200
+
+    response = client.get("/api/v2/analytics/governance", headers=headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["active_findings_total"] == 2
+    assert body["summary"]["high_active"] == 2
+    assert body["summary"]["overdue_active"] == 1
+    assert body["summary"]["without_active_remediation"] == 1
+    assert body["priority_queue"][0]["finding_id"] == finding_ids[0]
+    assert body["priority_queue"][0]["overdue"] is True
+    assert body["priority_queue"][0]["escalation_tier"] == "elevated"
+    assert body["priority_model"]["additional_points"]["overdue"] == 35
+
+
+def test_governance_analytics_is_workspace_scoped_and_requires_authentication(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "governance-a@example.test")
+    headers_b = _analytics_workspace(client, "governance-b@example.test")
+    target = client.post("/api/v2/targets", headers=headers_a, json={
+        "name": "Private Governance Target", "url": "https://private-governance.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-PRIVATE-GOV",
+        "scope_hosts": ["private-governance.example.test"], "excluded_paths": [],
+    })
+    review = client.post("/api/v2/reviews/source", headers=headers_a, json={
+        "target_id": target.json()["id"], "module": "wallet",
+        "filename": "wallet.py",
+        "source": 'cursor.execute(f"SELECT * FROM wallet WHERE id={wallet_id}")',
+    })
+    own = client.get("/api/v2/analytics/governance", headers=headers_a)
+    other = client.get("/api/v2/analytics/governance", headers=headers_b)
+    assert own.status_code == 200
+    assert own.json()["active_findings_total"] == 1
+    assert other.status_code == 200
+    assert other.json()["active_findings_total"] == 0
+    assert client.get("/api/v2/analytics/governance").status_code == 401
