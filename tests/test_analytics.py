@@ -649,3 +649,34 @@ def test_security_alerts_are_workspace_scoped_and_require_authentication(authent
     assert other.status_code == 200
     assert other.json()["alerts_total"] == 0
     assert client.get("/api/v2/alerts").status_code == 401
+
+
+def test_scheduled_snapshot_automatically_persists_posture_alerts(authenticated_db_client, monkeypatch):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "scheduled-alert-owner@example.test")
+    target = client.post("/api/v2/targets", headers=headers, json={
+        "name": "Scheduled Alert QA", "url": "https://scheduled-alert.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-SCHEDULED-ALERT",
+        "scope_hosts": ["scheduled-alert.example.test"], "excluded_paths": [],
+    })
+    assert target.status_code == 201
+    baseline = client.post("/api/v2/analytics/snapshots", headers=headers)
+    assert baseline.status_code == 201
+    review = client.post("/api/v2/reviews/source", headers=headers, json={
+        "target_id": target.json()["id"], "module": "payments",
+        "filename": "payment_query.py",
+        "source": 'cursor.execute(f"SELECT * FROM payments WHERE id={payment_id}")',
+    })
+    assert review.status_code == 201
+    monkeypatch.setenv("CRON_SECRET", "scheduled-alert-secret")
+    captured = client.get("/api/v2/internal/cron/posture-snapshots", headers={
+        "Authorization": "Bearer scheduled-alert-secret",
+    })
+    assert captured.status_code == 200
+    alerts = client.get("/api/v2/alerts", headers=headers)
+    assert alerts.status_code == 200
+    assert alerts.json()["alerts_total"] >= 1
+    assert any(item["code"] in {
+        "RISK_SCORE_INCREASED", "HIGH_FINDINGS_INCREASED",
+        "CRITICAL_FINDINGS_INCREASED",
+    } for item in alerts.json()["alerts"])
