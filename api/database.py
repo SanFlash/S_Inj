@@ -110,6 +110,25 @@ class Finding(Base):
     )
 
 
+class EvidenceRecord(Base):
+    __tablename__ = "evidence_records"
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    assessment_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), ForeignKey("assessments.id", ondelete="CASCADE"), nullable=True, index=True)
+    finding_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), ForeignKey("findings.id", ondelete="CASCADE"), nullable=True, index=True)
+    created_by: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="RESTRICT"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    source_label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    content_redacted: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (
+        CheckConstraint("kind IN ('note','snippet','metadata')", name="ck_evidence_kind"),
+        CheckConstraint("assessment_id IS NOT NULL OR finding_id IS NOT NULL", name="ck_evidence_parent"),
+        Index("ix_evidence_workspace_created", "workspace_id", "created_at"),
+    )
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
