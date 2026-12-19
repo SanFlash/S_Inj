@@ -1569,12 +1569,12 @@ def analytics_trends_v2(
 
 @app.get("/api/v2/internal/cron/posture-snapshots")
 def scheduled_posture_snapshots_v2(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
 ):
     """Vercel Cron entry point. Requires CRON_SECRET and stores one snapshot per workspace."""
     cron_secret = os.getenv("CRON_SECRET", "")
-    if not cron_secret or not secrets.compare_digest(credentials.credentials, cron_secret):
+    if not cron_secret or credentials is None or not secrets.compare_digest(credentials.credentials, cron_secret):
         raise HTTPException(status_code=401, detail="Invalid cron authorization")
     workspaces = db.scalars(select(Workspace).order_by(Workspace.id.asc())).all()
     captured = []
@@ -1625,9 +1625,32 @@ def scheduled_posture_snapshots_v2(
             metrics=metrics,
         )
         db.add(snapshot)
+        db.flush()
         captured.append({"workspace_id": workspace_id, "snapshot_id": snapshot.id})
+        # Evaluate the new scheduled snapshot against the prior baseline and persist review alerts.
+        monitoring = security_monitoring_v2(context={"workspace_id": workspace_id}, db=db)
+        if monitoring.get("baseline_available"):
+            previous_id = monitoring["previous_snapshot"]["id"]
+            latest_id = monitoring["latest_snapshot"]["id"]
+            for item in monitoring.get("alerts", []):
+                if item.get("code") == "NO_RISK_INCREASE_DETECTED":
+                    continue
+                fingerprint = f'{item["code"]}:{previous_id}:{latest_id}'
+                existing = db.scalar(select(SecurityAlert).where(
+                    SecurityAlert.workspace_id == workspace_id,
+                    SecurityAlert.fingerprint == fingerprint,
+                ))
+                if existing is None:
+                    db.add(SecurityAlert(
+                        id=str(uuid.uuid4()), workspace_id=workspace_id,
+                        fingerprint=fingerprint, code=item["code"],
+                        severity=item["severity"], message=item["message"],
+                        status="open", occurrences=1,
+                        first_seen_at=datetime.now(timezone.utc),
+                        last_seen_at=datetime.now(timezone.utc),
+                    ))
     db.commit()
-    return {"workspaces_processed": len(captured), "snapshots_created": len(captured), "snapshots": captured}
+    return {"workspaces_processed": len(captured), "snapshots_created": len(captured), "alerts_evaluated": max(0, len(captured)), "snapshots": captured}
 
 
 @app.post("/api/v2/analytics/snapshots", status_code=201)
