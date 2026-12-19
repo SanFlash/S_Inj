@@ -34,10 +34,10 @@ FINDINGS: list[dict[str, Any]] = []
 AUDIT: list[dict[str, Any]] = []
 
 SECRET_PATTERNS = [
-    re.compile(r"(?i)(authorization\\s*:\\s*bearer\\s+)[^\\s,;]+"),
-    re.compile(r"(?i)(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)(\\s*[=:]\\s*)[^\\s,;]+"),
-    re.compile(r"(?i)(cookie\\s*:\\s*)[^\\r\\n]+"),
-    re.compile(r"(?i)(postgres(?:ql)?://[^:\\s]+:)[^@\\s]+(@)"),
+    re.compile(r"(?i)(authorization\s*:\s*bearer\s+)[^\s,;]+"),
+    re.compile(r"(?i)(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)(\s*[=:]\s*)[^\s,;]+"),
+    re.compile(r"(?i)(cookie\s*:\s*)[^\r\n]+"),
+    re.compile(r"(?i)(postgres(?:ql)?://[^:\s]+:)[^@\s]+(@)"),
 ]
 
 def redact(value: str) -> str:
