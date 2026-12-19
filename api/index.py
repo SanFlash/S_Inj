@@ -305,6 +305,11 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
     )
     workspace = Workspace(id=str(uuid.uuid4()), name=payload.workspace_name.strip(), created_by=user.id)
     membership = WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="owner")
+    # Validate signing configuration before committing any account records.
+    try:
+        token = create_access_token(user.id, workspace.id, "owner")
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc))
     try:
         db.add(user)
         db.flush()
@@ -315,7 +320,6 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "An account with this email already exists")
-    token = create_access_token(user.id, workspace.id, "owner")
     return {
         "access_token": token,
         "token_type": "bearer",
