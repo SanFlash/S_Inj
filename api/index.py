@@ -1566,6 +1566,74 @@ def analytics_trends_v2(
     }
 
 
+@app.get("/api/v2/analytics/posture")
+def analytics_posture_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Workspace target/module posture using transparent active-finding triage weights."""
+    workspace_id = context["workspace_id"]
+    severity_weights = {"critical": 10, "high": 7, "medium": 4, "low": 2, "info": 0}
+    confidence_weights = {"high": 1.0, "medium": 0.75, "low": 0.5}
+    targets = db.scalars(
+        select(Target).where(Target.workspace_id == workspace_id)
+        .order_by(Target.name.asc())
+    ).all()
+    rows = db.execute(
+        select(
+            Finding.target_id, Finding.module, Finding.severity,
+            Finding.status, Finding.confidence, func.count(Finding.id),
+        ).where(Finding.workspace_id == workspace_id)
+        .group_by(Finding.target_id, Finding.module, Finding.severity, Finding.status, Finding.confidence)
+    ).all()
+    by_target = {}
+    for target in targets:
+        by_target[target.id] = {
+            "target_id": target.id,
+            "name": target.name,
+            "hostname": target.hostname,
+            "environment": target.environment,
+            "findings_total": 0,
+            "active_findings": 0,
+            "risk_points": 0.0,
+            "by_severity": {key: 0 for key in severity_weights},
+            "modules": {},
+        }
+    for target_id, module, severity, status, confidence, count in rows:
+        item = by_target.get(target_id)
+        if item is None:
+            continue
+        item["findings_total"] += count
+        item["by_severity"][severity] += count
+        module_item = item["modules"].setdefault(module, {
+            "findings_total": 0, "active_findings": 0, "risk_points": 0.0,
+            "by_severity": {key: 0 for key in severity_weights},
+        })
+        module_item["findings_total"] += count
+        module_item["by_severity"][severity] += count
+        if status in {"open", "confirmed"}:
+            points = severity_weights[severity] * confidence_weights[confidence] * count
+            item["active_findings"] += count
+            item["risk_points"] += points
+            module_item["active_findings"] += count
+            module_item["risk_points"] += points
+    results = list(by_target.values())
+    for item in results:
+        item["risk_points"] = round(item["risk_points"], 2)
+        item["modules"] = {
+            name: {**values, "risk_points": round(values["risk_points"], 2)}
+            for name, values in sorted(item["modules"].items())
+        }
+    results.sort(key=lambda item: (-item["risk_points"], -item["active_findings"], item["name"].lower()))
+    return {
+        "targets_total": len(results),
+        "targets_with_active_findings": sum(1 for item in results if item["active_findings"]),
+        "targets": results,
+        "formula": "Active findings only: severity weight × confidence factor; critical 10, high 7, medium 4, low 2, info 0; high confidence 1.0, medium 0.75, low 0.5.",
+        "limitations": "Heuristic triage only. Scores are not CVSS, exploitability proof, business impact, or compliance ratings. Findings originate from passive/source-review records; a target with zero findings has not thereby been proven secure.",
+    }
+
+
 @app.get("/api/v2/audit")
 def audit_log_v2(
     action: str | None = Query(default=None, max_length=120),
