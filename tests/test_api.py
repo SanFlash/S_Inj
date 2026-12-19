@@ -141,3 +141,63 @@ def test_excluded_paths_accept_valid_absolute_path():
         },
     )
     assert response.status_code == 201
+
+
+
+def test_passive_source_review_detects_interpolated_sql_patterns():
+    target = register_target()
+    target_id = target.json()["id"]
+    source = '\n'.join([
+        'cursor.execute(f"SELECT * FROM users WHERE name = {name}")',
+        'cursor.execute("SELECT * FROM users WHERE id = " + user_id)',
+        'db.query(`SELECT * FROM users WHERE id = ${userId}`)',
+    ])
+    response = client.post(
+        "/api/reviews/source",
+        json={
+            "target_id": target_id,
+            "module": "player_management",
+            "filename": "user_repository.py",
+            "source": source,
+        },
+    )
+    assert response.status_code == 201
+    data = response.json()
+    assert data["status"] == "completed"
+    assert data["findings_count"] == 3
+    assert {item["rule_id"] for item in data["findings"]} == {
+        "SG-SQL-001", "SG-SQL-002", "SG-SQL-003"
+    }
+    assert all(item["severity"] == "high" for item in data["findings"])
+    assert all(item["line"] in (1, 2, 3) for item in data["findings"])
+
+
+def test_passive_source_review_does_not_flag_parameterised_query():
+    target = register_target()
+    response = client.post(
+        "/api/reviews/source",
+        json={
+            "target_id": target.json()["id"],
+            "filename": "safe_repository.py",
+            "source": 'cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))',
+        },
+    )
+    assert response.status_code == 201
+    assert response.json()["findings_count"] == 0
+
+
+def test_passive_source_review_requires_registered_target():
+    response = client.post(
+        "/api/reviews/source",
+        json={"target_id": "missing", "source": 'cursor.execute(f"SELECT {value}")'},
+    )
+    assert response.status_code == 404
+
+
+def test_passive_source_review_rejects_oversized_source():
+    target = register_target()
+    response = client.post(
+        "/api/reviews/source",
+        json={"target_id": target.json()["id"], "source": "x" * 50001},
+    )
+    assert response.status_code == 422
