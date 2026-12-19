@@ -187,3 +187,15 @@ These are current-state indicators, not historical SLA-duration or effectiveness
 The authenticated endpoint `GET /api/v2/analytics/trends?days=30` provides weekly buckets for assessment and finding creation dates. The supported reporting windows are 7–180 days. The workspace console includes 30-, 90-, and 180-day views.
 
 Assessment status counts are current snapshots of records created in the selected window; they are not historical status-at-week-end. Finding totals are based on finding creation dates. These trends describe activity recorded by SQLGuard AI and must not be represented as complete vulnerability coverage or proof of active scanning.
+
+
+### Executive PDF assessment reports
+
+Assessment reports support JSON, CSV, and PDF:
+- `GET /api/v2/assessments/{assessment_id}/report?format=json`
+- `GET /api/v2/assessments/{assessment_id}/report?format=csv`
+- `GET /api/v2/assessments/{assessment_id}/report?format=pdf`
+
+The PDF includes target and assessment metadata, finding severity distribution, finding details, recorded evidence, and remediation recommendations. The workspace console exposes a **Download executive PDF** action alongside JSON preview and CSV export. Access remains authenticated and workspace-scoped.
+
+The report is based on existing passive/source-review records. It is not a penetration-test certificate, active exploit validation, compliance attestation, or proof that the target is free of SQL injection. Evidence redaction is pattern-based and is not guaranteed to remove every secret or personal data item.
