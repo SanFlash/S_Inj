@@ -199,3 +199,10 @@ Assessment reports support JSON, CSV, and PDF:
 The PDF includes target and assessment metadata, finding severity distribution, finding details, recorded evidence, and remediation recommendations. The workspace console exposes a **Download executive PDF** action alongside JSON preview and CSV export. Access remains authenticated and workspace-scoped.
 
 The report is based on existing passive/source-review records. It is not a penetration-test certificate, active exploit validation, compliance attestation, or proof that the target is free of SQL injection. Evidence redaction is pattern-based and is not guaranteed to remove every secret or personal data item.
+
+
+### Target and module security posture
+
+The authenticated workspace endpoint `GET /api/v2/analytics/posture` returns approved targets ranked by heuristic risk points from active recorded findings. Each target includes its hostname, environment, total and active finding counts, severity distribution, risk points, and module-level breakdowns. Targets with no recorded findings are included rather than omitted.
+
+The workspace console displays this as **Target security posture**. The score uses the same severity and confidence weights documented in Assessment Intelligence. It is a triage aid only, not CVSS, exploitability proof, business impact, or a compliance rating. A zero-finding target has not thereby been proven secure; the current source-review capability is passive and does not run active SQL injection probes.
