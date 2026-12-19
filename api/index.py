@@ -137,7 +137,12 @@ class WorkspaceMemberIn(BaseModel):
         return email
 
 
-class PasswordChangeIn(BaseModel):\n    current_password: str = Field(min_length=1, max_length=1024)\n    new_password: str = Field(min_length=12, max_length=1024)\n\n\nclass WorkspaceRoleIn(BaseModel):
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=12, max_length=1024)
+
+
+class WorkspaceRoleIn(BaseModel):
     role: str = Field(pattern="^(owner|admin|analyst|viewer)$")
 
 
