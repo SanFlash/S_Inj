@@ -1668,6 +1668,65 @@ def list_posture_snapshots_v2(
     }
 
 
+@app.get("/api/v2/analytics/monitoring")
+def security_monitoring_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Compare the two newest captured snapshots and surface review alerts."""
+    rows = db.scalars(
+        select(SecurityPostureSnapshot)
+        .where(SecurityPostureSnapshot.workspace_id == context["workspace_id"])
+        .order_by(SecurityPostureSnapshot.captured_at.desc(), SecurityPostureSnapshot.id.desc())
+        .limit(2)
+    ).all()
+    if not rows:
+        return {
+            "baseline_available": False,
+            "snapshots_compared": 0,
+            "alerts": [],
+            "message": "Capture an initial security posture snapshot to establish a monitoring baseline.",
+            "limitations": "This endpoint compares manually captured snapshots only. It does not run scheduled scans, continuously monitor targets, or send notifications.",
+        }
+    latest = rows[0]
+    previous = rows[1] if len(rows) > 1 else None
+    current_metrics = latest.metrics or {}
+    previous_metrics = previous.metrics or {} if previous else {}
+    current_active = current_metrics.get("active_by_severity", {})
+    previous_active = previous_metrics.get("active_by_severity", {})
+    keys = ("critical", "high", "medium", "low", "info")
+    delta = {
+        "risk_points": round(float(current_metrics.get("risk_points", 0)) - float(previous_metrics.get("risk_points", 0)), 2) if previous else None,
+        "active_findings_total": int(current_metrics.get("active_findings_total", 0)) - int(previous_metrics.get("active_findings_total", 0)) if previous else None,
+        "overdue_active_remediation": int(current_metrics.get("overdue_active_remediation", 0)) - int(previous_metrics.get("overdue_active_remediation", 0)) if previous else None,
+        "active_by_severity": {
+            key: int(current_active.get(key, 0)) - int(previous_active.get(key, 0))
+            for key in keys
+        } if previous else None,
+    }
+    alerts = []
+    if previous:
+        if delta["risk_points"] > 0:
+            alerts.append({"severity": "warning", "code": "RISK_SCORE_INCREASED", "message": f"Heuristic risk points increased by {delta['risk_points']} since the previous snapshot."})
+        if delta["active_by_severity"]["critical"] > 0:
+            alerts.append({"severity": "critical", "code": "CRITICAL_FINDINGS_INCREASED", "message": f"Critical active findings increased by {delta['active_by_severity']['critical']}."})
+        if delta["active_by_severity"]["high"] > 0:
+            alerts.append({"severity": "warning", "code": "HIGH_FINDINGS_INCREASED", "message": f"High active findings increased by {delta['active_by_severity']['high']}."})
+        if delta["overdue_active_remediation"] > 0:
+            alerts.append({"severity": "warning", "code": "OVERDUE_REMEDIATION_INCREASED", "message": f"Overdue active remediation plans increased by {delta['overdue_active_remediation']}."})
+        if not alerts and delta["risk_points"] <= 0 and delta["active_findings_total"] <= 0:
+            alerts.append({"severity": "success", "code": "NO_RISK_INCREASE_DETECTED", "message": "No increase in heuristic risk points or active finding count was detected between these snapshots."})
+    return {
+        "baseline_available": previous is not None,
+        "snapshots_compared": 2 if previous else 1,
+        "latest_snapshot": {"id": latest.id, "captured_at": latest.captured_at.isoformat() if latest.captured_at else None, "metrics": current_metrics},
+        "previous_snapshot": {"id": previous.id, "captured_at": previous.captured_at.isoformat() if previous and previous.captured_at else None, "metrics": previous_metrics} if previous else None,
+        "delta": delta,
+        "alerts": alerts,
+        "limitations": "Alerts are generated only when this endpoint is requested and compare the two most recent manual snapshots. They are not scheduled notifications or continuous monitoring. A lower score does not prove remediation effectiveness, and unchanged metrics do not prove a target is secure.",
+    }
+
+
 @app.get("/api/v2/analytics/governance")
 def analytics_governance_v2(
     limit: int = 100,
