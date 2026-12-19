@@ -173,3 +173,10 @@ Remediation verification is a human review disposition, not automated proof that
 ### Remediation change history
 
 Each meaningful remediation-plan creation or update is recorded as an append-only workspace-scoped event. The console exposes this history per finding, and the authenticated API is available at `GET /api/v2/findings/{finding_id}/remediation/history`. Re-saving an unchanged plan does not create a duplicate event. Events retain the before/after plan fields and actor identifier; access is limited to members of the finding's workspace. Apply Alembic migration `0009_finding_remediation_events` before using this endpoint.
+
+
+### Remediation SLA intelligence
+
+The authenticated workspace endpoint `GET /api/v2/analytics/remediation` reports current remediation-plan counts by status, active plans, overdue active plans, plans due within seven calendar days, unassigned active plans, and the share of plans currently marked verified or rejected. The console displays these metrics and up to 50 overdue items. The endpoint is workspace-scoped and requires authentication.
+
+These are current-state indicators, not historical SLA-duration or effectiveness measurements. The decision-rate metric is the proportion of existing plans marked verified or rejected; it is not a success rate. The overdue count includes only planned, in-progress, and submitted plans with a due date before the current UTC date.
