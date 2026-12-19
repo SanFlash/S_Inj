@@ -20,7 +20,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, SecurityPostureSnapshot, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, SecurityAlert, SecurityPostureSnapshot, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
 from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
@@ -1789,6 +1789,108 @@ def security_monitoring_v2(
         "alerts": alerts,
         "limitations": "Alerts are generated only when this endpoint is requested and compare the two most recent manual snapshots. They are not scheduled notifications or continuous monitoring. A lower score does not prove remediation effectiveness, and unchanged metrics do not prove a target is secure.",
     }
+
+
+@app.post("/api/v2/alerts/evaluate")
+def evaluate_security_alerts_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Persist alerts from the latest snapshot comparison; repeated evaluations are deduplicated."""
+    monitoring = security_monitoring_v2(context=context, db=db)
+    if not monitoring.get("baseline_available"):
+        return {"created": 0, "updated": 0, "alerts": [], "message": "A second posture snapshot is required before alerts can be evaluated."}
+    latest_id = monitoring["latest_snapshot"]["id"]
+    previous_id = monitoring["previous_snapshot"]["id"]
+    created = 0
+    updated = 0
+    now = datetime.now(timezone.utc)
+    persisted = []
+    for item in monitoring.get("alerts", []):
+        if item.get("code") == "NO_RISK_INCREASE_DETECTED":
+            continue
+        fingerprint = f'{item["code"]}:{previous_id}:{latest_id}'
+        alert = db.scalar(select(SecurityAlert).where(
+            SecurityAlert.workspace_id == context["workspace_id"],
+            SecurityAlert.fingerprint == fingerprint,
+        ))
+        if alert is None:
+            alert = SecurityAlert(
+                id=str(uuid.uuid4()), workspace_id=context["workspace_id"],
+                fingerprint=fingerprint, code=item["code"],
+                severity=item["severity"], message=item["message"],
+                status="open", occurrences=1, first_seen_at=now, last_seen_at=now,
+            )
+            db.add(alert)
+            created += 1
+        else:
+            alert.last_seen_at = now
+            updated += 1
+        persisted.append(alert)
+    db.commit()
+    return {
+        "created": created, "updated": updated,
+        "alerts": [{
+            "id": item.id, "code": item.code, "severity": item.severity,
+            "message": item.message, "status": item.status,
+            "occurrences": item.occurrences,
+        } for item in persisted],
+        "limitations": "Alerts are persisted from snapshot comparisons when this endpoint is invoked. Repeated evaluations of the same snapshot pair are deduplicated. This endpoint does not send email, chat, SMS, or push notifications.",
+    }
+
+
+@app.get("/api/v2/alerts")
+def list_security_alerts_v2(
+    status: str | None = Query(default=None, pattern="^(open|acknowledged|resolved)$"),
+    limit: int = Query(default=100, ge=1, le=500),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    query = select(SecurityAlert).where(SecurityAlert.workspace_id == context["workspace_id"])
+    if status:
+        query = query.where(SecurityAlert.status == status)
+    rows = db.scalars(query.order_by(SecurityAlert.last_seen_at.desc()).limit(limit)).all()
+    return {"alerts_total": len(rows), "alerts": [{
+        "id": item.id, "code": item.code, "severity": item.severity,
+        "message": item.message, "status": item.status,
+        "occurrences": item.occurrences,
+        "first_seen_at": item.first_seen_at.isoformat(),
+        "last_seen_at": item.last_seen_at.isoformat(),
+        "acknowledged_at": item.acknowledged_at.isoformat() if item.acknowledged_at else None,
+        "resolved_at": item.resolved_at.isoformat() if item.resolved_at else None,
+    } for item in rows]}
+
+
+@app.patch("/api/v2/alerts/{alert_id}")
+def update_security_alert_v2(
+    alert_id: str,
+    payload: dict[str, Any],
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    status = payload.get("status")
+    if status not in {"acknowledged", "resolved"}:
+        raise HTTPException(status_code=422, detail="status must be acknowledged or resolved")
+    if status == "resolved":
+        require_role(context, "owner", "admin")
+    alert = db.scalar(select(SecurityAlert).where(
+        SecurityAlert.id == alert_id,
+        SecurityAlert.workspace_id == context["workspace_id"],
+    ))
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    if status == "acknowledged":
+        if alert.status == "resolved":
+            raise HTTPException(status_code=409, detail="Resolved alerts cannot be acknowledged")
+        alert.status = "acknowledged"
+        alert.acknowledged_by_user_id = context["user"].id
+        alert.acknowledged_at = datetime.now(timezone.utc)
+    else:
+        alert.status = "resolved"
+        alert.resolved_at = datetime.now(timezone.utc)
+    record_audit(db, context, f"alert.{status}", "security_alert", alert.id, {"code": alert.code})
+    db.commit()
+    return {"id": alert.id, "status": alert.status, "code": alert.code}
 
 
 @app.get("/api/v2/analytics/governance")
