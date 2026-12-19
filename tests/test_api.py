@@ -278,3 +278,23 @@ def test_source_review_dashboard_mentions_non_execution_safety():
     response = client.get("/")
     assert "Source is inspected as text only" in response.text
     assert "never executed" in response.text
+
+
+def test_database_health_reports_unconfigured_without_database_url(monkeypatch):
+    from api.database import get_engine
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    get_engine.cache_clear()
+    response = client.get("/api/health/database")
+    assert response.status_code == 200
+    assert response.json() == {"status": "not_configured", "configured": False}
+    get_engine.cache_clear()
+
+
+def test_database_health_checks_configured_database(monkeypatch):
+    from api.database import get_engine
+    monkeypatch.setenv("DATABASE_URL", "sqlite+pysqlite:///:memory:")
+    get_engine.cache_clear()
+    response = client.get("/api/health/database")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "configured": True}
+    get_engine.cache_clear()
