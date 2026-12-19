@@ -158,6 +158,21 @@ class WorkerJob(Base):
     )
 
 
+class WorkerInstance(Base):
+    """Minimal operational heartbeat; worker identifiers are never exposed by workspace APIs."""
+    __tablename__ = "worker_instances"
+    worker_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="online")
+    version: Mapped[str] = mapped_column(String(40), nullable=False, default="unknown")
+    started_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    __table_args__ = (
+        CheckConstraint("status IN ('online','offline')", name="ck_worker_instance_status"),
+        Index("ix_worker_instances_status_seen", "status", "last_seen_at"),
+    )
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
