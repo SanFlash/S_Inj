@@ -161,3 +161,10 @@ The endpoint includes a transparent heuristic risk-points indicator for open and
 Finding status changes are recorded as append-only, workspace-scoped lifecycle events. The authenticated endpoint `GET /api/v2/findings/{finding_id}/history` returns the creation event and subsequent status transitions in chronological order. Analysts can optionally attach a short note to a transition using `PATCH /api/v2/findings/{finding_id}` with `{"status":"confirmed","note":"Reviewed the source and confirmed the issue."}`. Re-submitting the current status is idempotent and does not create duplicate history. The workspace console exposes a **View lifecycle history** control on each finding.
 
 Lifecycle history records workflow decisions; it does not independently prove exploitability or validate remediation. A finding marked resolved remains a human disposition until retesting evidence is available.
+
+
+### Remediation management
+
+Each finding can have one workspace-scoped remediation plan. The authenticated endpoint `GET /api/v2/findings/{finding_id}/remediation` retrieves it; `PUT /api/v2/findings/{finding_id}/remediation` creates or updates the assignee, due date, workflow status (`planned`, `in_progress`, `submitted`, `verified`, `rejected`) and notes. An assignee must be an active member of the same workspace. Analysts can plan and update remediation; only owners/admins can mark a plan verified or rejected. The workspace console exposes these controls on each finding.
+
+Remediation verification is a human review disposition, not automated proof that a vulnerability is fixed. It does not automatically change the finding's own status. Validate the change with an authorised review and retain appropriate non-sensitive evidence before closing the finding.
