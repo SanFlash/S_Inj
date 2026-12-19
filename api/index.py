@@ -120,6 +120,23 @@ class RegisterIn(BaseModel):
         return email
 
 
+class WorkspaceMemberIn(BaseModel):
+    email: str = Field(min_length=5, max_length=320)
+    role: str = Field(default="analyst", pattern="^(owner|admin|analyst|viewer)$")
+
+    @field_validator("email")
+    @classmethod
+    def normalise_member_email(cls, value: str) -> str:
+        email = value.strip().lower()
+        if not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+", email):
+            raise ValueError("Enter a valid email address")
+        return email
+
+
+class WorkspaceRoleIn(BaseModel):
+    role: str = Field(pattern="^(owner|admin|analyst|viewer)$")
+
+
 class LoginIn(BaseModel):
     email: str = Field(min_length=5, max_length=320)
     password: str = Field(min_length=1, max_length=1024)
@@ -639,11 +656,20 @@ def update_finding_status_v2(
 
 @app.get("/api/v2/audit")
 def audit_log_v2(
+    action: str | None = Query(default=None, max_length=120),
+    resource_type: str | None = Query(default=None, max_length=40),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     context: dict[str, Any] = Depends(authenticated_context),
     db: Session = Depends(get_db),
 ):
+    filters = [AuditEvent.workspace_id == context["workspace_id"]]
+    if action:
+        filters.append(AuditEvent.action.ilike("%" + action + "%"))
+    if resource_type:
+        filters.append(AuditEvent.resource_type == resource_type)
     rows = db.scalars(
-        select(AuditEvent).where(AuditEvent.workspace_id == context["workspace_id"]).order_by(AuditEvent.created_at.desc()).limit(100)
+        select(AuditEvent).where(*filters).order_by(AuditEvent.created_at.desc()).limit(limit).offset(offset)
     ).all()
     return [{
         "id": item.id,
