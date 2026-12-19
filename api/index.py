@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -26,6 +26,28 @@ app = FastAPI(
     version=APP_VERSION,
     description="Authorised, non-destructive SQL injection security assessment control plane.",
 )
+
+LEGACY_DEMO_PATHS = {
+    "/api/targets",
+    "/api/assessments",
+    "/api/reviews/source",
+    "/api/findings",
+    "/api/audit",
+}
+
+
+@app.middleware("http")
+async def disable_legacy_demo_routes_in_production(request, call_next):
+    if os.getenv("APP_ENV", "").strip().lower() == "production":
+        path = request.url.path
+        is_legacy_finding_item = path.startswith("/api/findings/")
+        if path in LEGACY_DEMO_PATHS or is_legacy_finding_item:
+            return JSONResponse(
+                status_code=410,
+                content={"detail": "Legacy in-memory endpoint disabled in production. Use the authenticated /api/v2 API."},
+            )
+    return await call_next(request)
+
 
 allowed_origins = [x.strip() for x in os.getenv("CORS_ORIGINS", "").split(",") if x.strip()]
 if allowed_origins:
