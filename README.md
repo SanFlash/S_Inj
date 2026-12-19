@@ -277,4 +277,4 @@ Migration `0011_security_alerts` adds a workspace-scoped alert inbox with dedupl
 - `PATCH /api/v2/alerts/{alert_id}` accepts `{"status":"acknowledged"}` or `{"status":"resolved"}`. Any workspace member may acknowledge; owners/admins may resolve.
 - The console includes an Alert Centre with evaluation, acknowledgement and resolution controls.
 
-Alert persistence is request-driven; evaluation is not yet automatically triggered by cron. No email, Slack, SMS or push delivery is implemented. Configure and apply migration 0011 before using these endpoints.
+The scheduled posture-snapshot cron now evaluates each newly captured snapshot against the previous workspace snapshot and persists resulting alerts automatically. Manual evaluation remains available. No email, Slack, SMS or push delivery is implemented yet. Configure and apply migration 0011 before using these endpoints.
