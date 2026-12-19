@@ -294,6 +294,77 @@ el('findingList').addEventListener('change',async e=>{const x=e.target.closest('
 el('refresh').addEventListener('click',refresh);refresh();
 </script></body></html>"""
 
+@app.post("/api/auth/register", status_code=201)
+def register(payload: RegisterIn, db: Session = Depends(get_db)):
+    user = AppUser(
+        id=str(uuid.uuid4()),
+        email=payload.email,
+        password_hash=hash_password(payload.password),
+        display_name=payload.display_name.strip(),
+        is_active=True,
+    )
+    workspace = Workspace(id=str(uuid.uuid4()), name=payload.workspace_name.strip(), created_by=user.id)
+    membership = WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="owner")
+    try:
+        db.add(user)
+        db.flush()
+        db.add(workspace)
+        db.flush()
+        db.add(membership)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "An account with this email already exists")
+    token = create_access_token(user.id, workspace.id, "owner")
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {"id": user.id, "email": user.email, "display_name": user.display_name},
+        "workspace": {"id": workspace.id, "name": workspace.name, "role": "owner"},
+    }
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginIn, db: Session = Depends(get_db)):
+    user = db.scalar(select(AppUser).where(AppUser.email == payload.email))
+    if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(401, "Invalid email or password")
+    membership = db.scalar(
+        select(WorkspaceMember).where(WorkspaceMember.user_id == user.id).order_by(WorkspaceMember.created_at)
+    )
+    if not membership:
+        raise HTTPException(403, "No active workspace membership")
+    token = create_access_token(user.id, membership.workspace_id, membership.role)
+    workspace = db.get(Workspace, membership.workspace_id)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {"id": user.id, "email": user.email, "display_name": user.display_name},
+        "workspace": {"id": membership.workspace_id, "name": workspace.name, "role": membership.role},
+    }
+
+
+@app.get("/api/auth/me")
+def auth_me(context: dict[str, Any] = Depends(authenticated_context)):
+    user = context["user"]
+    return {
+        "user": {"id": user.id, "email": user.email, "display_name": user.display_name},
+        "workspace_id": context["workspace_id"],
+        "role": context["role"],
+    }
+
+
+@app.get("/api/workspaces")
+def list_workspaces(context: dict[str, Any] = Depends(authenticated_context), db: Session = Depends(get_db)):
+    rows = db.execute(
+        select(Workspace, WorkspaceMember.role)
+        .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+        .where(WorkspaceMember.user_id == context["user"].id)
+        .order_by(Workspace.created_at)
+    ).all()
+    return [{"id": workspace.id, "name": workspace.name, "role": role} for workspace, role in rows]
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
