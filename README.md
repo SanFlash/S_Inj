@@ -53,12 +53,13 @@ Deploy `worker/` as a container to a long-running worker host. It is intentional
 
 The initial PostgreSQL schema and RBAC policy are in `database/schema.sql` and `database/README.md`. They define workspaces, users, memberships, targets, assessment records, findings and audit events.
 
-**Important:** The API now includes a SQLAlchemy PostgreSQL connection foundation, user/workspace/membership ORM models, Argon2id password-hashing and signed-token primitives, and a database connectivity health endpoint. These primitives are not yet wired into login routes or enforced on the existing target/finding endpoints. Existing operational data still uses in-memory stores. Do not use this release for real customer data or production security assessments. Do not use this release for real customer data or production security assessments.
+**Important:** The API now includes Alembic migration infrastructure, database-backed registration and login endpoints, Argon2id password hashing, short-lived signed access tokens, authenticated identity and workspace-list endpoints, and a database connectivity health check. Existing targets, findings and audit records still use in-memory stores and are not yet protected by workspace-level authorization. Do not use this release for real customer data or production security assessments. Do not use this release for real customer data or production security assessments. Do not use this release for real customer data or production security assessments.
 
 ## Roadmap
 
-1. Add versioned Alembic migrations and connect persistent targets/findings/audit storage.
-2. Wire Argon2id and signed sessions into login routes, then enforce server-side RBAC on every protected endpoint.
+1. Enforce authentication and workspace RBAC on target, assessment, source-review, finding and audit endpoints.
+2. Move targets/findings/audit records into workspace-scoped PostgreSQL tables and add tenant-isolation tests.
+3. Add login throttling, account recovery and session revocation before production exposure.
 3. Add tenant-isolation and permission tests.
 4. Build safe passive source review and findings/remediation workflows.
 5. Integrate a separately hosted worker for explicitly approved lab/staging assessments.
