@@ -236,3 +236,10 @@ These metrics are workflow correlations, not proof of remediation effectiveness 
 The authenticated endpoint `GET /api/v2/analytics/team-workload` summarises current remediation assignments for active workspace members and unassigned plans. It reports active, overdue, and due-within-seven-days workload; status and active-finding severity breakdowns; and a limited plan decision timing measure. The console includes a **Developer workload & escalation** panel.
 
 This endpoint is not a developer productivity or performance score. It reports current assignments and workflow states only; historical assignment changes, effort, code quality, and actual fix time are not inferred. Dates are evaluated in UTC.
+
+
+### Security governance and risk prioritisation
+
+The authenticated endpoint `GET /api/v2/analytics/governance` returns a workspace-scoped priority queue of active findings. It considers severity, confidence, overdue remediation, missing active remediation, unassigned work, upcoming due dates, and whether the target is marked production. The `limit` query parameter controls the returned queue size (1–500).
+
+The console includes a **Security governance & priority queue** panel. The executive report now includes governance summary metrics and the prioritisation limitations. Scores are transparent workflow heuristics, not CVSS, exploitability, business-impact, or compliance ratings. No automatic status changes or notifications are triggered.
