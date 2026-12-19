@@ -10,3 +10,22 @@ The database-backed queue primitives are implemented in `worker/queue.py` and th
 Supported job types are limited to `passive_preflight` and `source_review`. The queue supports leased claims, heartbeat renewal, completion, bounded retries/backoff, and stale-token rejection. PostgreSQL row locking is used to coordinate concurrent workers. SQLite coverage exists for functional lifecycle tests, but SQLite is not a production multi-worker queue backend.
 
 The queue is not wired into the API assessment lifecycle yet. No job processor, scanner, target network requests, or active SQL injection probes are implemented. A future worker runtime must remain isolated, use allowlisted authorised lab/staging targets, and implement the passive task handlers before queue consumption is enabled.
+
+
+## Running the passive preflight worker
+
+After applying migration `0005_worker_jobs`, configure `DATABASE_URL` and run:
+
+```bash
+python -m worker.runtime
+```
+
+For a one-job smoke run:
+
+```bash
+python -m worker.runtime --once
+```
+
+Set `WORKER_ID` to a unique stable identifier per worker. The API creates a passive preflight job transactionally when an assessment is requested; cancelling a queued assessment cancels its queued job.
+
+The current handler checks only persisted assessment/target workspace association, authorisation reference, and exact hostname membership in the stored approved scope. It performs no DNS lookup, network connection, crawling, SQL execution, or injection testing. A completed assessment currently means preflight metadata validation completed, not a vulnerability scan. The worker must not be exposed as an HTTP endpoint. Use a separate long-running container with PostgreSQL row-lock support.
