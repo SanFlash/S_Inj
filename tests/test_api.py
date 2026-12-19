@@ -262,3 +262,19 @@ def test_finding_status_update_returns_404_for_unknown_finding():
 def test_findings_limit_is_bounded():
     response = client.get("/api/findings?limit=501")
     assert response.status_code == 422
+
+
+
+def test_dashboard_exposes_source_review_and_findings_triage():
+    response = client.get("/")
+    assert response.status_code == 200
+    assert 'id="sourceForm"' in response.text
+    assert 'id="findingList"' in response.text
+    assert 'id="filterSeverity"' in response.text
+    assert 'class="findingStatus"' in response.text
+
+
+def test_source_review_dashboard_mentions_non_execution_safety():
+    response = client.get("/")
+    assert "Source is inspected as text only" in response.text
+    assert "never executed" in response.text
