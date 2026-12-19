@@ -93,3 +93,17 @@ The authenticated workspace API now supports listing and viewing persisted asses
 - `POST /api/v2/assessments/{assessment_id}/cancel` cancels a request only while it remains queued.
 - Cancellation is recorded in the workspace audit log.
 - Requests cannot be marked running or completed by these endpoints. No scanner worker is connected, and no network probes are sent.
+
+
+### Redacted evidence and assessment reports
+
+The authenticated API now supports workspace-scoped evidence records and report exports:
+
+- `POST /api/v2/evidence` records a note, snippet, or metadata item linked to an assessment and/or finding.
+- `GET /api/v2/evidence` lists evidence with optional assessment/finding filters and bounded pagination.
+- Evidence content is redacted before persistence and capped at 4,000 stored characters. Submitted evidence is limited to 10,000 characters.
+- `GET /api/v2/assessments/{assessment_id}/report` returns a JSON report; add `?format=csv` for a CSV download.
+- Reports include target authorisation reference, assessment metadata, finding severity summary, findings and linked evidence.
+- All report and evidence queries are scoped to the authenticated workspace.
+
+Evidence is not a raw packet capture facility. Do not submit passwords, live tokens, payment data, personal data, or production customer records. Redaction is pattern-based and must not be treated as a guarantee that every secret or personal identifier is detected.
