@@ -28,6 +28,17 @@ uvicorn api.index:app --reload
 
 Open `/` for the SQLGuard dashboard and `/docs` for the API schema. The dashboard supports scoped target registration and records passive assessment requests; the scanner worker is not connected yet.
 
+## Tests
+
+Install dependencies and run the regression suite:
+
+```bash
+pip install -r requirements.txt
+pytest -q
+```
+
+GitHub Actions runs the same test suite on pushes and pull requests to `main`. The tests cover API health, dashboard delivery, exact hostname scope enforcement, passive assessment request behaviour, unknown target rejection, and secret redaction.
+
 ## Vercel
 
 Import this repository into Vercel and deploy with the default Python/FastAPI detection. The app exports `app` from `api/index.py`.
