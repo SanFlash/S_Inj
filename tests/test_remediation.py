@@ -8,11 +8,11 @@ def make_headers(client, email):
     return {"Authorization": "Bearer " + result.json()["access_token"]}
 
 
-def make_finding(client, headers):
+def make_finding(client, headers, suffix=""):
     target = client.post("/api/v2/targets", headers=headers, json={
-        "name": "Remediation QA", "url": "https://remediation.example.test",
-        "environment": "qa", "authorisation_reference": "AUTH-REMEDIATION",
-        "scope_hosts": ["remediation.example.test"], "excluded_paths": [],
+        "name": "Remediation QA" + suffix, "url": "https://remediation" + suffix + ".example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-REMEDIATION" + suffix,
+        "scope_hosts": ["remediation" + suffix + ".example.test"], "excluded_paths": [],
     })
     assert target.status_code == 201
     review = client.post("/api/v2/reviews/source", headers=headers, json={
@@ -96,7 +96,7 @@ def test_remediation_sla_analytics_counts_current_state(authenticated_db_client)
     client = authenticated_db_client
     headers = make_headers(client, "remediation-sla@example.test")
     today = date.today()
-    finding_ids = [make_finding(client, headers) for _ in range(4)]
+    finding_ids = [make_finding(client, headers, suffix=f"-{index}") for index in range(4)]
     plans = [
         {"status": "in_progress", "due_date": (today - timedelta(days=1)).isoformat()},
         {"status": "planned", "due_date": (today + timedelta(days=3)).isoformat()},
