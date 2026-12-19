@@ -252,3 +252,10 @@ Migration `0010_security_posture_snapshots` adds persistent workspace-scoped pos
 Each snapshot stores target and assessment totals, total and active findings, severity distribution, heuristic risk points, remediation plan status counts, and overdue active remediation. The console includes a **Historical security posture** panel and a manual **Capture current posture snapshot** action.
 
 Snapshots are manual and are not continuous monitoring. Historical posture before the first capture cannot be reconstructed. Compare snapshots as recorded point-in-time indicators; they do not prove exploitability, remediation effectiveness, or compliance. Migration 0010 must be applied to the configured database before using these endpoints.
+
+
+### Historical posture change detection
+
+The authenticated endpoint `GET /api/v2/analytics/monitoring` compares the two most recent workspace posture snapshots. It reports deltas in heuristic risk points, active finding totals, active severity counts, and overdue active remediation. It emits review alerts when risk points, critical/high findings, or overdue remediation increase. When only one snapshot exists, it asks for a second capture before comparison is possible.
+
+The console's **Historical security posture** panel displays the comparison and generated alerts. Alerts are calculated on request; they are not scheduled notifications. The platform does not yet run automatic recurring snapshots, continuously monitor targets, or send email/chat notifications. Use the manual snapshot action to capture a new point-in-time record. Comparison metrics remain heuristic and do not establish exploitability, remediation effectiveness, or security compliance.
