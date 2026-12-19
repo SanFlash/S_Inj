@@ -180,3 +180,10 @@ Each meaningful remediation-plan creation or update is recorded as an append-onl
 The authenticated workspace endpoint `GET /api/v2/analytics/remediation` reports current remediation-plan counts by status, active plans, overdue active plans, plans due within seven calendar days, unassigned active plans, and the share of plans currently marked verified or rejected. The console displays these metrics and up to 50 overdue items. The endpoint is workspace-scoped and requires authentication.
 
 These are current-state indicators, not historical SLA-duration or effectiveness measurements. The decision-rate metric is the proportion of existing plans marked verified or rejected; it is not a success rate. The overdue count includes only planned, in-progress, and submitted plans with a due date before the current UTC date.
+
+
+### Assessment and finding trend analytics
+
+The authenticated endpoint `GET /api/v2/analytics/trends?days=30` provides weekly buckets for assessment and finding creation dates. The supported reporting windows are 7–180 days. The workspace console includes 30-, 90-, and 180-day views.
+
+Assessment status counts are current snapshots of records created in the selected window; they are not historical status-at-week-end. Finding totals are based on finding creation dates. These trends describe activity recorded by SQLGuard AI and must not be represented as complete vulnerability coverage or proof of active scanning.
