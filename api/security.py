@@ -45,6 +45,7 @@ def create_access_token(subject: str, workspace_id: str, role: str, expires_minu
         "sub": subject,
         "workspace_id": workspace_id,
         "role": role,
+        "ver": token_version,
         "iat": now,
         "exp": now + timedelta(minutes=expires_minutes),
         "iss": "sqlguard-ai",
