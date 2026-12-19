@@ -583,3 +583,69 @@ def test_scheduled_posture_snapshot_cron_requires_secret_and_captures_workspace(
     history = client.get("/api/v2/analytics/snapshots?days=365", headers=headers)
     assert history.status_code == 200
     assert any(item["metrics"].get("capture_source") == "scheduled_cron" for item in history.json()["snapshots"])
+
+
+def test_security_alerts_persist_deduplicate_acknowledge_and_resolve(authenticated_db_client):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "alert-centre-owner@example.test")
+    target = client.post("/api/v2/targets", headers=headers, json={
+        "name": "Alert Centre QA", "url": "https://alert-centre.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-ALERT-CENTRE",
+        "scope_hosts": ["alert-centre.example.test"], "excluded_paths": [],
+    })
+    assert target.status_code == 201
+    first = client.post("/api/v2/analytics/snapshots", headers=headers)
+    assert first.status_code == 201
+    review = client.post("/api/v2/reviews/source", headers=headers, json={
+        "target_id": target.json()["id"], "module": "wallet",
+        "filename": "wallet_alert.py",
+        "source": 'cursor.execute(f"SELECT * FROM wallet WHERE id={wallet_id}")',
+    })
+    assert review.status_code == 201
+    second = client.post("/api/v2/analytics/snapshots", headers=headers)
+    assert second.status_code == 201
+
+    evaluated = client.post("/api/v2/alerts/evaluate", headers=headers)
+    assert evaluated.status_code == 200
+    assert evaluated.json()["created"] >= 1
+    alert_id = evaluated.json()["alerts"][0]["id"]
+    again = client.post("/api/v2/alerts/evaluate", headers=headers)
+    assert again.status_code == 200
+    assert again.json()["created"] == 0
+
+    listed = client.get("/api/v2/alerts?status=open", headers=headers)
+    assert listed.status_code == 200
+    assert listed.json()["alerts_total"] >= 1
+    ack = client.patch("/api/v2/alerts/" + alert_id, headers=headers, json={"status": "acknowledged"})
+    assert ack.status_code == 200
+    assert ack.json()["status"] == "acknowledged"
+    resolved = client.patch("/api/v2/alerts/" + alert_id, headers=headers, json={"status": "resolved"})
+    assert resolved.status_code == 200
+    assert resolved.json()["status"] == "resolved"
+
+
+def test_security_alerts_are_workspace_scoped_and_require_authentication(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "alert-scope-a@example.test")
+    headers_b = _analytics_workspace(client, "alert-scope-b@example.test")
+    for headers, domain in ((headers_a, "alert-a.example.test"),):
+        target = client.post("/api/v2/targets", headers=headers, json={
+            "name": "Alert Scope QA", "url": "https://" + domain,
+            "environment": "qa", "authorisation_reference": "AUTH-" + domain,
+            "scope_hosts": [domain], "excluded_paths": [],
+        })
+        client.post("/api/v2/analytics/snapshots", headers=headers)
+        client.post("/api/v2/reviews/source", headers=headers, json={
+            "target_id": target.json()["id"], "module": "casino",
+            "filename": "casino_alert.py",
+            "source": 'cursor.execute(f"SELECT * FROM games WHERE id={game_id}")',
+        })
+        client.post("/api/v2/analytics/snapshots", headers=headers)
+        client.post("/api/v2/alerts/evaluate", headers=headers)
+    own = client.get("/api/v2/alerts", headers=headers_a)
+    other = client.get("/api/v2/alerts", headers=headers_b)
+    assert own.status_code == 200
+    assert own.json()["alerts_total"] >= 1
+    assert other.status_code == 200
+    assert other.json()["alerts_total"] == 0
+    assert client.get("/api/v2/alerts").status_code == 401
