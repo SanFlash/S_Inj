@@ -119,3 +119,67 @@ def test_posture_analytics_is_workspace_scoped_and_includes_empty_targets(authen
     assert other.status_code == 200
     assert other.json()["targets_total"] == 0
     assert client.get("/api/v2/analytics/posture").status_code == 401
+
+
+def test_recurrence_analytics_detects_same_rule_and_location_across_assessments(authenticated_db_client):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "recurrence-owner@example.test")
+    target = client.post("/api/v2/targets", headers=headers, json={
+        "name": "Sportsbook Recurrence QA",
+        "url": "https://recurrence-sportsbook.example.test",
+        "environment": "qa",
+        "authorisation_reference": "AUTH-RECURRENCE",
+        "scope_hosts": ["recurrence-sportsbook.example.test"],
+        "excluded_paths": [],
+    })
+    assert target.status_code == 201
+    target_id = target.json()["id"]
+    source = 'cursor.execute(f"SELECT * FROM bets WHERE id={bet_id}")'
+    for _ in range(2):
+        review = client.post("/api/v2/reviews/source", headers=headers, json={
+            "target_id": target_id,
+            "module": "sportsbook",
+            "filename": "queries.py",
+            "source": source,
+        })
+        assert review.status_code == 201
+
+    response = client.get("/api/v2/analytics/recurrence", headers=headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["records_considered"] == 2
+    assert body["finding_fingerprints"] == 1
+    assert body["recurring_fingerprints"] == 1
+    finding = body["findings"][0]
+    assert finding["recurrence"] == "recurring"
+    assert finding["assessments_observed"] == 2
+    assert finding["fingerprint"]["module"] == "sportsbook"
+    assert finding["fingerprint"]["filename"] == "queries.py"
+    assert finding["status_counts"]["open"] == 2
+
+
+def test_recurrence_analytics_is_workspace_scoped_and_target_filter_works(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "recurrence-a@example.test")
+    headers_b = _analytics_workspace(client, "recurrence-b@example.test")
+    target = client.post("/api/v2/targets", headers=headers_a, json={
+        "name": "Private Recurrence Target",
+        "url": "https://private-recurrence.example.test",
+        "environment": "qa",
+        "authorisation_reference": "AUTH-PRIVATE-RECURRENCE",
+        "scope_hosts": ["private-recurrence.example.test"],
+        "excluded_paths": [],
+    })
+    target_id = target.json()["id"]
+    review = client.post("/api/v2/reviews/source", headers=headers_a, json={
+        "target_id": target_id, "module": "wallet", "filename": "wallet.py",
+        "source": 'cursor.execute(f"SELECT balance FROM wallet WHERE id={wallet_id}")',
+    })
+    assert review.status_code == 201
+    own = client.get("/api/v2/analytics/recurrence?target_id=" + target_id, headers=headers_a)
+    other = client.get("/api/v2/analytics/recurrence", headers=headers_b)
+    assert own.status_code == 200
+    assert own.json()["finding_fingerprints"] == 1
+    assert other.status_code == 200
+    assert other.json()["finding_fingerprints"] == 0
+    assert client.get("/api/v2/analytics/recurrence").status_code == 401
