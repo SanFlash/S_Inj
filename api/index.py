@@ -6,7 +6,7 @@ import ipaddress
 import os
 import re
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -18,7 +18,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
 from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
@@ -304,6 +304,12 @@ class EvidenceIn(BaseModel):
 class FindingStatusIn(BaseModel):
     status: str = Field(pattern="^(open|confirmed|false_positive|resolved)$")
     note: str | None = Field(default=None, max_length=1000)
+
+class FindingRemediationIn(BaseModel):
+    assigned_to_user_id: str | None = None
+    due_date: date | None = None
+    status: str = Field(default="planned", pattern="^(planned|in_progress|submitted|verified|rejected)$")
+    notes: str | None = Field(default=None, max_length=5000)
 
 
 class AssessmentIn(BaseModel):
@@ -1111,6 +1117,94 @@ def finding_history_v2(
         "actor_user_id": event.actor_user_id,
         "created_at": event.created_at.isoformat() if event.created_at else None,
     } for event in events], "total": len(events)}
+
+
+
+def remediation_to_dict(item: FindingRemediation) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "finding_id": item.finding_id,
+        "assigned_to_user_id": item.assigned_to_user_id,
+        "due_date": item.due_date.isoformat() if item.due_date else None,
+        "status": item.status,
+        "notes": item.notes,
+        "updated_by_user_id": item.updated_by_user_id,
+        "created_at": item.created_at.isoformat() if item.created_at else None,
+        "updated_at": item.updated_at.isoformat() if item.updated_at else None,
+        "verification_note": "Verified is a human review disposition; it does not automatically prove the issue is fixed.",
+    }
+
+
+@app.get("/api/v2/findings/{finding_id}/remediation")
+def get_finding_remediation_v2(
+    finding_id: str,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    finding = db.scalar(select(Finding).where(
+        Finding.id == finding_id,
+        Finding.workspace_id == context["workspace_id"],
+    ))
+    if finding is None:
+        raise HTTPException(404, "Finding not found")
+    item = db.scalar(select(FindingRemediation).where(
+        FindingRemediation.finding_id == finding_id,
+        FindingRemediation.workspace_id == context["workspace_id"],
+    ))
+    return remediation_to_dict(item) if item else {"finding_id": finding_id, "status": "not_planned"}
+
+
+@app.put("/api/v2/findings/{finding_id}/remediation")
+def upsert_finding_remediation_v2(
+    finding_id: str,
+    payload: FindingRemediationIn,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    require_role(context, "owner", "admin", "analyst")
+    finding = db.scalar(select(Finding).where(
+        Finding.id == finding_id,
+        Finding.workspace_id == context["workspace_id"],
+    ))
+    if finding is None:
+        raise HTTPException(404, "Finding not found")
+    if payload.assigned_to_user_id:
+        member = db.scalar(select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == context["workspace_id"],
+            WorkspaceMember.user_id == payload.assigned_to_user_id,
+        ))
+        if member is None:
+            raise HTTPException(422, "Assignee must be an active member of this workspace")
+    if payload.status in {"verified", "rejected"}:
+        require_role(context, "owner", "admin")
+    item = db.scalar(select(FindingRemediation).where(
+        FindingRemediation.finding_id == finding_id,
+        FindingRemediation.workspace_id == context["workspace_id"],
+    ))
+    now = datetime.now(timezone.utc)
+    if item is None:
+        item = FindingRemediation(
+            id=str(uuid.uuid4()),
+            workspace_id=context["workspace_id"],
+            finding_id=finding_id,
+            updated_by_user_id=context["user"].id,
+            created_at=now,
+        )
+        db.add(item)
+    item.assigned_to_user_id = payload.assigned_to_user_id
+    item.due_date = payload.due_date
+    item.status = payload.status
+    item.notes = payload.notes.strip() if payload.notes and payload.notes.strip() else None
+    item.updated_by_user_id = context["user"].id
+    item.updated_at = now
+    record_audit(db, context, "finding_remediation_updated", "finding", finding_id, {
+        "status": payload.status,
+        "assigned": bool(payload.assigned_to_user_id),
+        "has_due_date": payload.due_date is not None,
+    })
+    db.commit()
+    db.refresh(item)
+    return remediation_to_dict(item)
 
 
 @app.get("/api/v2/analytics/overview")
