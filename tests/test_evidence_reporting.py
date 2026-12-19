@@ -111,7 +111,8 @@ def test_assessment_pdf_report_download(authenticated_db_client):
         "source": 'cursor.execute(f"SELECT * FROM payments WHERE id = {payment_id}")',
     })
     assert review.status_code == 201
-    assessment_id = review.json()["assessment_id"]
+    findings = client.get("/api/v2/findings", headers=owner).json()
+    assessment_id = findings["items"][0]["assessment_id"]
     response = client.get(
         "/api/v2/assessments/" + assessment_id + "/report?format=pdf",
         headers=owner,
