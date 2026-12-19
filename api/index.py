@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, HttpUrl
 
@@ -63,9 +64,45 @@ class AssessmentIn(BaseModel):
     mode: str = Field(default="passive", pattern="^(passive|source_review)$")
     module: str = Field(default="general", pattern="^(general|sportsbook|casino|player_management|wallet|payments|bonus_engine|backoffice|api)$")
 
-@app.get("/")
+@app.get("/", response_class=HTMLResponse)
 def root():
-    return {"name": "SQLGuard AI", "version": APP_VERSION, "status": "operational", "mode": "safe-control-plane"}
+    return """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SQLGuard AI</title>
+<style>
+:root{color-scheme:dark;--bg:#080d18;--panel:#111b2c;--line:#293951;--muted:#9babc1;--text:#edf4ff;--mint:#6ce5c4}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% -10%,#20385b,transparent 42%),var(--bg);color:var(--text);font:15px Inter,system-ui,sans-serif}
+main{max-width:1120px;margin:auto;padding:36px 22px}.bar{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.brand{font-weight:850;letter-spacing:.18em;color:var(--mint)}.tag{border:1px solid #397765;color:#9af0d6;padding:7px 12px;border-radius:30px;font-size:12px}
+h1{font-size:clamp(34px,6vw,58px);letter-spacing:-.05em;margin:42px 0 10px;line-height:1.02}.muted{color:var(--muted);line-height:1.7;max-width:720px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:28px}.panel{background:linear-gradient(145deg,#142137,#0e1727);border:1px solid var(--line);border-radius:17px;padding:21px}.wide{grid-column:1/-1}h2{font-size:17px;margin:0 0 16px}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}.stat{background:#0a1423;border:1px solid var(--line);border-radius:11px;padding:13px}.stat b{display:block;font-size:25px}.stat small{color:var(--muted)}
+label{display:block;color:#bdcce0;font-size:12px;margin:12px 0 6px}input,select{width:100%;padding:11px 12px;background:#091321;border:1px solid #344660;border-radius:9px;color:var(--text)}button{background:var(--mint);border:0;border-radius:9px;padding:11px 15px;font-weight:800;color:#082018;margin-top:15px;cursor:pointer}button.alt{background:#283a53;color:var(--text)}pre{background:#091321;border:1px solid #23344b;border-radius:10px;padding:12px;white-space:pre-wrap;word-break:break-word;max-height:230px;overflow:auto;color:#c8d8ed;font-size:12px}.hint{font-size:12px;color:var(--muted);line-height:1.65}
+@media(max-width:720px){.grid{grid-template-columns:1fr}.wide{grid-column:auto}.stats{grid-template-columns:1fr 1fr}}
+</style></head><body><main>
+<div class="bar"><div class="brand">SQLGUARD / AI</div><div class="tag">AUTHORISED SECURITY REVIEW · MVP</div></div>
+<h1>See risk clearly.<br>Stay in control.</h1>
+<p class="muted">A scoped workspace for authorised SQL injection security reviews. Register an approved application, record passive assessment requests, and review audit activity. This release does not send scan probes or execute tests against targets.</p>
+<div class="grid">
+<section class="panel"><h2>Workspace overview</h2><div class="stats"><div class="stat"><b id="targetCount">—</b><small>Targets</small></div><div class="stat"><b id="findingCount">—</b><small>Findings</small></div><div class="stat"><b id="auditCount">—</b><small>Audit events</small></div></div><p class="hint" id="health">Connecting to API…</p></section>
+<section class="panel"><h2>Register approved target</h2><form id="targetForm">
+<label>Application name</label><input name="name" required minlength="2" placeholder="QA sportsbook portal">
+<label>Base URL</label><input name="url" type="url" required placeholder="https://qa.example.com">
+<label>Environment</label><select name="environment"><option>qa</option><option>lab</option><option>staging</option><option>preproduction</option><option>production</option><option>local</option></select>
+<label>Approval / ticket reference</label><input name="authorisation_reference" required minlength="3" placeholder="SEC-1234">
+<label>Exact in-scope hostname</label><input name="scope_hosts" required placeholder="qa.example.com">
+<button type="submit">Register target</button></form><pre id="targetOutput">Registration response will appear here.</pre></section>
+<section class="panel"><h2>Request passive review</h2><form id="assessmentForm">
+<label>Target</label><select name="target_id" id="targetId" required><option value="">No targets registered</option></select>
+<label>Application module</label><select name="module"><option>general</option><option>sportsbook</option><option>casino</option><option>player_management</option><option>wallet</option><option>payments</option><option>bonus_engine</option><option>backoffice</option><option>api</option></select>
+<button type="submit">Queue passive review</button></form><pre id="assessmentOutput">No review requested.</pre><p class="hint">Requests are currently recorded only. Scanner worker integration is not enabled.</p></section>
+<section class="panel"><h2>Audit activity</h2><button class="alt" id="refresh">Refresh data</button><pre id="auditOutput">Loading…</pre></section>
+<section class="panel wide"><h2>Operational safety</h2><p class="muted">Production targets are passive-only. Target hostnames must exactly match the declared scope. No payloads are sent, no database records are accessed, and no credentials are collected. Current data is held in process memory and is not durable. Authentication, persistent storage, and isolated worker execution are required before real security assessments.</p></section>
+</div></main>
+<script>
+const el=id=>document.getElementById(id);
+async function call(path,options={}){const response=await fetch(path,{...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});const data=await response.json();if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail||data));return data}
+async function refresh(){try{const [targets,findings,audit,health]=await Promise.all([call('/api/targets'),call('/api/findings'),call('/api/audit'),call('/api/health')]);el('targetCount').textContent=targets.length;el('findingCount').textContent=findings.length;el('auditCount').textContent=audit.length;el('health').textContent='API healthy · '+health.timestamp;el('targetId').innerHTML=targets.map(t=>'<option value="'+t.id+'">'+t.name+' · '+t.environment+'</option>').join('')||'<option value="">No targets registered</option>';el('auditOutput').textContent=audit.slice().reverse().map(x=>x.at+'  '+x.action+'  '+(x.target_id||'')).join('\n')||'No activity recorded.'}catch(error){el('health').textContent='API connection error: '+error.message}}
+el('targetForm').addEventListener('submit',async event=>{event.preventDefault();const value=Object.fromEntries(new FormData(event.target));value.scope_hosts=[value.scope_hosts];try{const result=await call('/api/targets',{method:'POST',body:JSON.stringify(value)});el('targetOutput').textContent=JSON.stringify(result,null,2);event.target.reset();await refresh()}catch(error){el('targetOutput').textContent=error.message}});
+el('assessmentForm').addEventListener('submit',async event=>{event.preventDefault();const value=Object.fromEntries(new FormData(event.target));value.mode='passive';try{el('assessmentOutput').textContent=JSON.stringify(await call('/api/assessments',{method:'POST',body:JSON.stringify(value)}),null,2);await refresh()}catch(error){el('assessmentOutput').textContent=error.message}});
+el('refresh').addEventListener('click',refresh);refresh();
+</script></body></html>"""
 
 @app.get("/api/health")
 def health():
