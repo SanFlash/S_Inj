@@ -5,6 +5,8 @@ import os
 from collections.abc import Generator
 from functools import lru_cache
 
+from fastapi import HTTPException
+
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, Uuid, create_engine, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 
@@ -74,7 +76,7 @@ def get_session_factory():
 def get_db() -> Generator[Session, None, None]:
     factory = get_session_factory()
     if factory is None:
-        raise RuntimeError("Database is not configured. Set DATABASE_URL in the deployment environment.")
+        raise HTTPException(503, "Database is not configured. Set DATABASE_URL in the deployment environment.")
     db = factory()
     try:
         yield db
