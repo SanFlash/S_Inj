@@ -110,6 +110,26 @@ class Finding(Base):
     )
 
 
+class FindingEvent(Base):
+    """Append-only finding lifecycle event scoped to the owning workspace."""
+    __tablename__ = "finding_events"
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    finding_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("findings.id", ondelete="CASCADE"), nullable=False, index=True)
+    actor_user_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    previous_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    new_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (
+        CheckConstraint("event_type IN ('created','status_changed','note_added')", name="ck_finding_event_type"),
+        CheckConstraint("new_status IN ('open','confirmed','false_positive','resolved')", name="ck_finding_event_new_status"),
+        CheckConstraint("previous_status IS NULL OR previous_status IN ('open','confirmed','false_positive','resolved')", name="ck_finding_event_previous_status"),
+        Index("ix_finding_events_workspace_finding_created", "workspace_id", "finding_id", "created_at"),
+    )
+
+
 class EvidenceRecord(Base):
     __tablename__ = "evidence_records"
     id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
