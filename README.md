@@ -168,3 +168,8 @@ Lifecycle history records workflow decisions; it does not independently prove ex
 Each finding can have one workspace-scoped remediation plan. The authenticated endpoint `GET /api/v2/findings/{finding_id}/remediation` retrieves it; `PUT /api/v2/findings/{finding_id}/remediation` creates or updates the assignee, due date, workflow status (`planned`, `in_progress`, `submitted`, `verified`, `rejected`) and notes. An assignee must be an active member of the same workspace. Analysts can plan and update remediation; only owners/admins can mark a plan verified or rejected. The workspace console exposes these controls on each finding.
 
 Remediation verification is a human review disposition, not automated proof that a vulnerability is fixed. It does not automatically change the finding's own status. Validate the change with an authorised review and retain appropriate non-sensitive evidence before closing the finding.
+
+
+### Remediation change history
+
+Each meaningful remediation-plan creation or update is recorded as an append-only workspace-scoped event. The console exposes this history per finding, and the authenticated API is available at `GET /api/v2/findings/{finding_id}/remediation/history`. Re-saving an unchanged plan does not create a duplicate event. Events retain the before/after plan fields and actor identifier; access is limited to members of the finding's workspace. Apply Alembic migration `0009_finding_remediation_events` before using this endpoint.
