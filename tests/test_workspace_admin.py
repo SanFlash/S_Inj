@@ -1,6 +1,3 @@
-from tests.test_auth_api import registration_payload
-
-
 def headers(token):
     return {"Authorization": "Bearer " + token}
 
