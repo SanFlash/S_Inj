@@ -7,7 +7,7 @@ from functools import lru_cache
 
 from fastapi import HTTPException
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, Uuid, create_engine, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, JSON, String, Text, UniqueConstraint, Uuid, create_engine, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 
 
@@ -44,6 +44,80 @@ class WorkspaceMember(Base):
         CheckConstraint("role IN ('owner','admin','analyst','viewer')", name="ck_workspace_member_role"),
     )
 
+
+
+class Target(Base):
+    __tablename__ = "targets"
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    hostname: Mapped[str] = mapped_column(String(253), nullable=False)
+    environment: Mapped[str] = mapped_column(String(20), nullable=False)
+    authorisation_reference: Mapped[str] = mapped_column(String(200), nullable=False)
+    scope_hosts: Mapped[list] = mapped_column(JSON, nullable=False)
+    excluded_paths: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    created_by: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="RESTRICT"), nullable=False)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    __table_args__ = (UniqueConstraint("workspace_id", "hostname", "name", name="uq_target_workspace_hostname_name"),)
+
+
+class Assessment(Base):
+    __tablename__ = "assessments"
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    target_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("targets.id", ondelete="CASCADE"), nullable=False)
+    requested_by: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="RESTRICT"), nullable=False)
+    mode: Mapped[str] = mapped_column(String(20), nullable=False)
+    module: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (
+        CheckConstraint("mode IN ('passive','source_review')", name="ck_assessment_mode"),
+        CheckConstraint("status IN ('queued','running','completed','failed','cancelled')", name="ck_assessment_status"),
+    )
+
+
+class Finding(Base):
+    __tablename__ = "findings"
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    assessment_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), ForeignKey("assessments.id", ondelete="SET NULL"), nullable=True)
+    target_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("targets.id", ondelete="CASCADE"), nullable=False, index=True)
+    rule_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    confidence: Mapped[str] = mapped_column(String(16), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False)
+    cwe: Mapped[str] = mapped_column(String(32), nullable=False)
+    module: Mapped[str] = mapped_column(String(32), nullable=False)
+    filename: Mapped[str] = mapped_column(String(200), nullable=False)
+    line: Mapped[int] = mapped_column(nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    remediation: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[object | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        CheckConstraint("severity IN ('info','low','medium','high','critical')", name="ck_finding_severity"),
+        CheckConstraint("confidence IN ('low','medium','high')", name="ck_finding_confidence"),
+        CheckConstraint("status IN ('open','confirmed','false_positive','resolved')", name="ck_finding_status"),
+        Index("ix_findings_workspace_severity_status", "workspace_id", "severity", "status"),
+    )
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    workspace_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True, index=True)
+    actor_user_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True)
+    action: Mapped[str] = mapped_column(String(120), nullable=False)
+    resource_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    resource_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), nullable=True)
+    metadata_redacted: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (Index("ix_audit_workspace_created", "workspace_id", "created_at"),)
 
 def normalise_database_url(url: str) -> str:
     if url.startswith("postgres://"):
