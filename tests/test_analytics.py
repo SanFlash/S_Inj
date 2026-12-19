@@ -431,7 +431,7 @@ def test_governance_analytics_prioritises_overdue_and_unplanned_active_findings(
     assert body["summary"]["without_active_remediation"] == 1
     assert body["priority_queue"][0]["finding_id"] == finding_ids[0]
     assert body["priority_queue"][0]["overdue"] is True
-    assert body["priority_queue"][0]["escalation_tier"] == "elevated"
+    assert body["priority_queue"][0]["escalation_tier"] == "high"
     assert body["priority_model"]["additional_points"]["overdue"] == 35
 
 
