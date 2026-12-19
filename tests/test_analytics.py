@@ -64,3 +64,58 @@ def test_analytics_overview_is_workspace_scoped(authenticated_db_client):
 
 def test_analytics_overview_requires_authentication(authenticated_db_client):
     assert authenticated_db_client.get("/api/v2/analytics/overview").status_code == 401
+
+
+def test_posture_analytics_ranks_targets_and_breaks_down_modules(authenticated_db_client):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "posture-owner@example.test")
+    targets = []
+    for name, host, module, source in [
+        ("Casino QA", "casino-posture.example.test", "casino",
+         'cursor.execute(f"SELECT * FROM games WHERE id={game_id}")'),
+        ("Wallet QA", "wallet-posture.example.test", "wallet",
+         'cursor.execute(f"SELECT * FROM wallets WHERE id={wallet_id}")'),
+    ]:
+        response = client.post("/api/v2/targets", headers=headers, json={
+            "name": name, "url": "https://" + host, "environment": "qa",
+            "authorisation_reference": "AUTH-POSTURE-" + module,
+            "scope_hosts": [host], "excluded_paths": [],
+        })
+        assert response.status_code == 201
+        targets.append(response.json()["id"])
+        review = client.post("/api/v2/reviews/source", headers=headers, json={
+            "target_id": response.json()["id"], "module": module,
+            "filename": module + ".py", "source": source,
+        })
+        assert review.status_code == 201
+
+    result = client.get("/api/v2/analytics/posture", headers=headers)
+    assert result.status_code == 200
+    body = result.json()
+    assert body["targets_total"] == 2
+    assert body["targets_with_active_findings"] == 2
+    assert body["targets"][0]["name"] == "Casino QA"
+    assert body["targets"][0]["risk_points"] == 7.0
+    assert body["targets"][0]["modules"]["casino"]["active_findings"] == 1
+    assert body["targets"][1]["modules"]["wallet"]["risk_points"] == 7.0
+    assert "not CVSS" in body["limitations"]
+
+
+def test_posture_analytics_is_workspace_scoped_and_includes_empty_targets(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "posture-a@example.test")
+    headers_b = _analytics_workspace(client, "posture-b@example.test")
+    response = client.post("/api/v2/targets", headers=headers_a, json={
+        "name": "Empty Target", "url": "https://empty-posture.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-EMPTY",
+        "scope_hosts": ["empty-posture.example.test"], "excluded_paths": [],
+    })
+    assert response.status_code == 201
+    own = client.get("/api/v2/analytics/posture", headers=headers_a)
+    other = client.get("/api/v2/analytics/posture", headers=headers_b)
+    assert own.status_code == 200
+    assert own.json()["targets_total"] == 1
+    assert own.json()["targets"][0]["findings_total"] == 0
+    assert other.status_code == 200
+    assert other.json()["targets_total"] == 0
+    assert client.get("/api/v2/analytics/posture").status_code == 401
