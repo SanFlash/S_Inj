@@ -1059,6 +1059,89 @@ def update_finding_status_v2(
     return finding_to_dict(finding)
 
 
+@app.get("/api/v2/analytics/overview")
+def analytics_overview_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Workspace-level inventory and transparent heuristic prioritisation metrics."""
+    workspace_id = context["workspace_id"]
+    finding_rows = db.execute(
+        select(Finding.severity, Finding.status, Finding.confidence, func.count(Finding.id))
+        .where(Finding.workspace_id == workspace_id)
+        .group_by(Finding.severity, Finding.status, Finding.confidence)
+    ).all()
+    severity = {key: 0 for key in ("critical", "high", "medium", "low", "info")}
+    status = {key: 0 for key in ("open", "confirmed", "false_positive", "resolved")}
+    confidence = {key: 0 for key in ("high", "medium", "low")}
+    total_findings = 0
+    risk_weights = {"critical": 10, "high": 7, "medium": 4, "low": 2, "info": 0}
+    confidence_weights = {"high": 1.0, "medium": 0.75, "low": 0.5}
+    risk_points = 0.0
+    for level, state, certainty, count in finding_rows:
+        severity[level] += count
+        status[state] += count
+        confidence[certainty] += count
+        total_findings += count
+        if state in {"open", "confirmed"}:
+            risk_points += risk_weights[level] * confidence_weights[certainty] * count
+
+    module_rows = db.execute(
+        select(Finding.module, func.count(Finding.id))
+        .where(Finding.workspace_id == workspace_id)
+        .group_by(Finding.module)
+        .order_by(func.count(Finding.id).desc(), Finding.module.asc())
+    ).all()
+    assessment_rows = db.execute(
+        select(Assessment.status, func.count(Assessment.id))
+        .where(Assessment.workspace_id == workspace_id)
+        .group_by(Assessment.status)
+    ).all()
+    assessment_status = {key: count for key, count in assessment_rows}
+    total_assessments = sum(assessment_status.values())
+    source_review_count = db.scalar(
+        select(func.count(Assessment.id)).where(
+            Assessment.workspace_id == workspace_id,
+            Assessment.mode == "source_review",
+        )
+    ) or 0
+    target_count = db.scalar(
+        select(func.count(Target.id)).where(Target.workspace_id == workspace_id)
+    ) or 0
+    evidence_count = db.scalar(
+        select(func.count(EvidenceRecord.id)).where(EvidenceRecord.workspace_id == workspace_id)
+    ) or 0
+
+    return {
+        "workspace": {
+            "targets": target_count,
+            "assessments_total": total_assessments,
+            "source_reviews_total": source_review_count,
+            "evidence_records_total": evidence_count,
+        },
+        "findings": {
+            "total": total_findings,
+            "by_severity": severity,
+            "by_status": status,
+            "by_confidence": confidence,
+            "by_module": {module: count for module, count in module_rows},
+            "active_total": status["open"] + status["confirmed"],
+        },
+        "assessment_status": {
+            "queued": assessment_status.get("queued", 0),
+            "running": assessment_status.get("running", 0),
+            "completed": assessment_status.get("completed", 0),
+            "failed": assessment_status.get("failed", 0),
+            "cancelled": assessment_status.get("cancelled", 0),
+        },
+        "prioritisation": {
+            "risk_points": round(risk_points, 2),
+            "formula": "Active findings only: severity weight (critical 10, high 7, medium 4, low 2, info 0) × confidence factor (high 1.0, medium 0.75, low 0.5).",
+            "warning": "Heuristic triage indicator only; not CVSS, exploitability proof, or a compliance score.",
+        },
+    }
+
+
 @app.get("/api/v2/audit")
 def audit_log_v2(
     action: str | None = Query(default=None, max_length=120),
