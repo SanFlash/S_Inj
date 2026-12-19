@@ -563,3 +563,23 @@ def test_security_monitoring_is_workspace_scoped_and_requires_authentication(aut
     assert other.status_code == 200
     assert other.json()["snapshots_compared"] == 0
     assert client.get("/api/v2/analytics/monitoring").status_code == 401
+
+
+def test_scheduled_posture_snapshot_cron_requires_secret_and_captures_workspace(authenticated_db_client, monkeypatch):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "scheduled-snapshot-owner@example.test")
+    monkeypatch.setenv("CRON_SECRET", "test-cron-secret-value")
+    denied = client.get("/api/v2/internal/cron/posture-snapshots")
+    assert denied.status_code == 401
+    invalid = client.get("/api/v2/internal/cron/posture-snapshots", headers={
+        "Authorization": "Bearer wrong-secret",
+    })
+    assert invalid.status_code == 401
+    response = client.get("/api/v2/internal/cron/posture-snapshots", headers={
+        "Authorization": "Bearer test-cron-secret-value",
+    })
+    assert response.status_code == 200
+    assert response.json()["workspaces_processed"] >= 1
+    history = client.get("/api/v2/analytics/snapshots?days=365", headers=headers)
+    assert history.status_code == 200
+    assert any(item["metrics"].get("capture_source") == "scheduled_cron" for item in history.json()["snapshots"])
