@@ -350,6 +350,10 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
         password_hash=hash_password(payload.password),
         display_name=payload.display_name.strip(),
         is_active=True,
+        # Set before token creation; SQLAlchemy column defaults are applied
+        # at INSERT/flush time and would otherwise leave the JWT claim null.
+        token_version=0,
+        failed_login_count=0,
     )
     workspace = Workspace(id=str(uuid.uuid4()), name=payload.workspace_name.strip(), created_by=user.id)
     membership = WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="owner")
