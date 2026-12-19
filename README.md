@@ -142,3 +142,8 @@ Migration `0006_worker_instances` adds a worker heartbeat registry. Each worker 
 Authenticated `GET /api/v2/worker/health` returns privacy-preserving fleet counts (online/stale), workspace-scoped queue counts, and the latest ten jobs with attempt and failure information. The workspace console includes a Worker Operations panel for these metrics. Worker identifiers are not returned by the workspace endpoint.
 
 The heartbeat is an operational liveness signal, not proof of task correctness. Abrupt process termination may leave a worker marked online until its heartbeat becomes stale. Queue/job metrics are scoped to the active workspace; fleet counts are aggregate only.
+
+
+### Manual failed-job retry
+
+Workspace owners and admins can manually requeue a terminally failed job with `POST /api/v2/worker/jobs/{job_id}/retry`. The action is workspace-scoped and audit-logged. It resets the attempt counter and lease fields, restores the associated non-cancelled assessment to queued, and preserves the previous error text for troubleshooting. Only failed jobs can be retried; running, queued, completed, and cancelled jobs are rejected. The retry repeats the same approved passive metadata preflight and does not enable target network activity. The console exposes this control beside failed jobs.
