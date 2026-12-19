@@ -154,3 +154,10 @@ Workspace owners and admins can manually requeue a terminally failed job with `P
 Authenticated `GET /api/v2/analytics/overview` returns workspace-scoped target, assessment, source-review, evidence and finding totals, plus findings grouped by severity, disposition, confidence and module. It also returns assessment lifecycle counts.
 
 The endpoint includes a transparent heuristic risk-points indicator for open and confirmed findings: severity weights (critical 10, high 7, medium 4, low 2, info 0) multiplied by confidence factors (high 1.0, medium 0.75, low 0.5). This is an internal triage aid only; it is not CVSS, an exploitability assessment, or a compliance score. The workspace console displays the metrics in its Assessment Intelligence panel. All underlying records are restricted to the authenticated workspace.
+
+
+### Finding lifecycle history
+
+Finding status changes are recorded as append-only, workspace-scoped lifecycle events. The authenticated endpoint `GET /api/v2/findings/{finding_id}/history` returns the creation event and subsequent status transitions in chronological order. Analysts can optionally attach a short note to a transition using `PATCH /api/v2/findings/{finding_id}` with `{"status":"confirmed","note":"Reviewed the source and confirmed the issue."}`. Re-submitting the current status is idempotent and does not create duplicate history. The workspace console exposes a **View lifecycle history** control on each finding.
+
+Lifecycle history records workflow decisions; it does not independently prove exploitability or validate remediation. A finding marked resolved remains a human disposition until retesting evidence is available.
