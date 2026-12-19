@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import ipaddress
 import os
 import re
@@ -10,13 +12,13 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Assessment, AuditEvent, Finding, Target, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, Target, Workspace, WorkspaceMember, get_db, get_engine
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
@@ -287,6 +289,15 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 })
     return findings
+
+
+class EvidenceIn(BaseModel):
+    assessment_id: str | None = None
+    finding_id: str | None = None
+    kind: str = Field(default="note", pattern="^(note|snippet|metadata)$")
+    title: str = Field(min_length=2, max_length=160)
+    source_label: str | None = Field(default=None, max_length=200)
+    content: str = Field(min_length=1, max_length=10000)
 
 
 class FindingStatusIn(BaseModel):
@@ -768,6 +779,160 @@ def cancel_assessment_v2(
         "status": assessment.status,
         "message": "Queued assessment intent cancelled. No scanner work was running.",
     }
+
+
+@app.post("/api/v2/evidence", status_code=201)
+def create_evidence_v2(
+    payload: EvidenceIn,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    require_role(context, "owner", "admin", "analyst")
+    if not payload.assessment_id and not payload.finding_id:
+        raise HTTPException(422, "Evidence must be linked to an assessment or finding")
+    assessment = None
+    finding = None
+    if payload.assessment_id:
+        assessment = db.scalar(select(Assessment).where(
+            Assessment.id == payload.assessment_id,
+            Assessment.workspace_id == context["workspace_id"],
+        ))
+        if not assessment:
+            raise HTTPException(404, "Assessment not found in this workspace")
+    if payload.finding_id:
+        finding = db.scalar(select(Finding).where(
+            Finding.id == payload.finding_id,
+            Finding.workspace_id == context["workspace_id"],
+        ))
+        if not finding:
+            raise HTTPException(404, "Finding not found in this workspace")
+        if assessment and finding.assessment_id != assessment.id:
+            raise HTTPException(422, "Finding does not belong to the supplied assessment")
+        if assessment is None and finding.assessment_id:
+            assessment = db.get(Assessment, finding.assessment_id)
+    record = EvidenceRecord(
+        id=str(uuid.uuid4()),
+        workspace_id=context["workspace_id"],
+        assessment_id=assessment.id if assessment else None,
+        finding_id=finding.id if finding else None,
+        created_by=context["user"].id,
+        kind=payload.kind,
+        title=payload.title.strip(),
+        source_label=payload.source_label.strip() if payload.source_label else None,
+        content_redacted=redact(payload.content)[:4000],
+    )
+    db.add(record)
+    record_audit(db, context, "evidence_recorded", "assessment" if assessment else "finding",
+                 assessment.id if assessment else finding.id, {"kind": payload.kind, "title": payload.title.strip()})
+    db.commit()
+    db.refresh(record)
+    return {
+        "id": record.id, "assessment_id": record.assessment_id,
+        "finding_id": record.finding_id, "kind": record.kind,
+        "title": record.title, "source_label": record.source_label,
+        "content": record.content_redacted,
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+    }
+
+
+@app.get("/api/v2/evidence")
+def list_evidence_v2(
+    assessment_id: str | None = None,
+    finding_id: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    filters = [EvidenceRecord.workspace_id == context["workspace_id"]]
+    if assessment_id:
+        filters.append(EvidenceRecord.assessment_id == assessment_id)
+    if finding_id:
+        filters.append(EvidenceRecord.finding_id == finding_id)
+    total = db.scalar(select(func.count()).select_from(EvidenceRecord).where(*filters)) or 0
+    rows = db.scalars(
+        select(EvidenceRecord).where(*filters)
+        .order_by(EvidenceRecord.created_at.desc()).limit(limit).offset(offset)
+    ).all()
+    return {
+        "items": [{
+            "id": item.id, "assessment_id": item.assessment_id,
+            "finding_id": item.finding_id, "kind": item.kind,
+            "title": item.title, "source_label": item.source_label,
+            "content": item.content_redacted,
+            "created_at": item.created_at.isoformat() if item.created_at else None,
+        } for item in rows],
+        "total": total, "limit": limit, "offset": offset,
+    }
+
+
+@app.get("/api/v2/assessments/{assessment_id}/report")
+def assessment_report_v2(
+    assessment_id: str,
+    format: str = Query(default="json", pattern="^(json|csv)$"),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    assessment = db.scalar(select(Assessment).where(
+        Assessment.id == assessment_id,
+        Assessment.workspace_id == context["workspace_id"],
+    ))
+    if not assessment:
+        raise HTTPException(404, "Assessment not found")
+    target = db.scalar(select(Target).where(
+        Target.id == assessment.target_id,
+        Target.workspace_id == context["workspace_id"],
+    ))
+    findings = db.scalars(select(Finding).where(
+        Finding.assessment_id == assessment.id,
+        Finding.workspace_id == context["workspace_id"],
+    ).order_by(Finding.created_at.asc())).all()
+    evidence = db.scalars(select(EvidenceRecord).where(
+        EvidenceRecord.assessment_id == assessment.id,
+        EvidenceRecord.workspace_id == context["workspace_id"],
+    ).order_by(EvidenceRecord.created_at.asc())).all()
+    report = {
+        "report_version": "1.0",
+        "assessment": {
+            "id": assessment.id, "mode": assessment.mode,
+            "module": assessment.module, "status": assessment.status,
+            "created_at": assessment.created_at.isoformat() if assessment.created_at else None,
+        },
+        "target": {
+            "id": target.id, "name": target.name, "hostname": target.hostname,
+            "environment": target.environment,
+            "authorisation_reference": target.authorisation_reference,
+        } if target else None,
+        "summary": {
+            "findings_total": len(findings),
+            "by_severity": {level: sum(1 for item in findings if item.severity == level)
+                            for level in ("critical", "high", "medium", "low", "info")},
+            "evidence_total": len(evidence),
+            "note": "Passive/source-review records only. This report does not imply active probing or exploit verification.",
+        },
+        "findings": [finding_to_dict(item) for item in findings],
+        "evidence": [{
+            "id": item.id, "finding_id": item.finding_id, "kind": item.kind,
+            "title": item.title, "source_label": item.source_label,
+            "content": item.content_redacted,
+            "created_at": item.created_at.isoformat() if item.created_at else None,
+        } for item in evidence],
+    }
+    if format == "json":
+        return report
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["record_type", "id", "severity", "status", "title", "module", "filename", "line", "cwe", "content"])
+    for item in findings:
+        writer.writerow(["finding", item.id, item.severity, item.status, item.title,
+                         item.module, item.filename, item.line, item.cwe, item.evidence])
+    for item in evidence:
+        writer.writerow(["evidence", item.id, "", "", item.title, "", item.source_label or "", "", "", item.content_redacted])
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="sqlguard-assessment-' + assessment.id + '.csv"'},
+    )
 
 
 @app.post("/api/v2/reviews/source", status_code=201)
