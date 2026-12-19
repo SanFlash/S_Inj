@@ -409,6 +409,97 @@ def list_workspaces(context: dict[str, Any] = Depends(authenticated_context), db
 
 
 
+
+@app.post("/api/workspaces/{workspace_id}/switch")
+def switch_workspace(workspace_id: str, context: dict[str, Any] = Depends(authenticated_context), db: Session = Depends(get_db)):
+    try:
+        workspace_id = str(uuid.UUID(workspace_id))
+    except ValueError:
+        raise HTTPException(404, "Workspace not found")
+    membership = db.get(WorkspaceMember, (workspace_id, context["user"].id))
+    if not membership:
+        raise HTTPException(404, "Workspace not found")
+    workspace = db.get(Workspace, workspace_id)
+    token = create_access_token(context["user"].id, workspace_id, membership.role)
+    return {"access_token": token, "token_type": "bearer",
+            "workspace": {"id": workspace.id, "name": workspace.name, "role": membership.role}}
+
+
+@app.get("/api/v2/members")
+def list_workspace_members(context: dict[str, Any] = Depends(authenticated_context), db: Session = Depends(get_db)):
+    rows = db.execute(
+        select(AppUser, WorkspaceMember.role, WorkspaceMember.created_at)
+        .join(WorkspaceMember, WorkspaceMember.user_id == AppUser.id)
+        .where(WorkspaceMember.workspace_id == context["workspace_id"])
+        .order_by(WorkspaceMember.created_at)
+    ).all()
+    return [{"user_id": user.id, "email": user.email, "display_name": user.display_name,
+             "role": role, "joined_at": joined.isoformat() if joined else None}
+            for user, role, joined in rows]
+
+
+@app.post("/api/v2/members", status_code=201)
+def add_workspace_member(payload: WorkspaceMemberIn, context: dict[str, Any] = Depends(authenticated_context),
+                         db: Session = Depends(get_db)):
+    require_role(context, "owner")
+    user = db.scalar(select(AppUser).where(AppUser.email == payload.email))
+    if not user or not user.is_active:
+        raise HTTPException(404, "An active registered account with this email was not found")
+    if db.get(WorkspaceMember, (context["workspace_id"], user.id)):
+        raise HTTPException(409, "User is already a member of this workspace")
+    db.add(WorkspaceMember(workspace_id=context["workspace_id"], user_id=user.id, role=payload.role))
+    record_audit(db, context, "workspace_member_added", "user", user.id, {"role": payload.role})
+    db.commit()
+    return {"user_id": user.id, "email": user.email, "display_name": user.display_name, "role": payload.role}
+
+
+@app.patch("/api/v2/members/{user_id}")
+def update_workspace_member_role(user_id: str, payload: WorkspaceRoleIn,
+                                 context: dict[str, Any] = Depends(authenticated_context),
+                                 db: Session = Depends(get_db)):
+    require_role(context, "owner")
+    try:
+        user_id = str(uuid.UUID(user_id))
+    except ValueError:
+        raise HTTPException(404, "Workspace member not found")
+    member = db.get(WorkspaceMember, (context["workspace_id"], user_id))
+    if not member:
+        raise HTTPException(404, "Workspace member not found")
+    if member.role == "owner" and payload.role != "owner":
+        owners = db.scalar(select(func.count()).select_from(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == context["workspace_id"], WorkspaceMember.role == "owner")) or 0
+        if owners <= 1:
+            raise HTTPException(409, "The workspace must retain at least one owner")
+    previous = member.role
+    member.role = payload.role
+    record_audit(db, context, "workspace_member_role_changed", "user", user_id,
+                 {"from": previous, "to": payload.role})
+    db.commit()
+    return {"user_id": user_id, "role": member.role}
+
+
+@app.delete("/api/v2/members/{user_id}")
+def remove_workspace_member(user_id: str, context: dict[str, Any] = Depends(authenticated_context),
+                            db: Session = Depends(get_db)):
+    require_role(context, "owner")
+    try:
+        user_id = str(uuid.UUID(user_id))
+    except ValueError:
+        raise HTTPException(404, "Workspace member not found")
+    member = db.get(WorkspaceMember, (context["workspace_id"], user_id))
+    if not member:
+        raise HTTPException(404, "Workspace member not found")
+    if member.role == "owner":
+        owners = db.scalar(select(func.count()).select_from(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == context["workspace_id"], WorkspaceMember.role == "owner")) or 0
+        if owners <= 1:
+            raise HTTPException(409, "The last workspace owner cannot be removed")
+    record_audit(db, context, "workspace_member_removed", "user", user_id)
+    db.delete(member)
+    db.commit()
+    return {"status": "removed", "user_id": user_id}
+
+
 def require_role(context: dict[str, Any], *roles: str) -> None:
     if context["role"] not in roles:
         raise HTTPException(403, "Your workspace role does not permit this operation")
