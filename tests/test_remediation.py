@@ -132,3 +132,33 @@ def test_remediation_sla_analytics_is_workspace_scoped(authenticated_db_client):
     assert data.status_code == 200
     assert data.json()["plans_total"] == 0
     assert client.get("/api/v2/analytics/remediation").status_code == 401
+
+
+def test_analytics_trends_counts_workspace_record_creation(authenticated_db_client):
+    client = authenticated_db_client
+    headers = make_headers(client, "analytics-trends@example.test")
+    make_finding(client, headers, suffix="-trend-a")
+    make_finding(client, headers, suffix="-trend-b")
+    response = client.get("/api/v2/analytics/trends?days=30", headers=headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["window_days"] == 30
+    assert data["totals"]["assessments_created"] == 2
+    assert data["totals"]["findings_created"] == 2
+    assert len(data["weekly"]) >= 4
+    assert sum(x["assessments_created"] for x in data["weekly"]) == 2
+    assert sum(x["findings_created"] for x in data["weekly"]) == 2
+    assert data["assessments_current_status"]["completed"] == 2
+    assert "current snapshots" in data["limitations"]
+
+
+def test_analytics_trends_is_workspace_scoped_and_validates_window(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = make_headers(client, "analytics-trends-a@example.test")
+    headers_b = make_headers(client, "analytics-trends-b@example.test")
+    make_finding(client, headers_a, suffix="-private-trend")
+    other = client.get("/api/v2/analytics/trends?days=90", headers=headers_b)
+    assert other.status_code == 200
+    assert other.json()["totals"] == {"assessments_created": 0, "findings_created": 0}
+    assert client.get("/api/v2/analytics/trends?days=365", headers=headers_b).status_code == 422
+    assert client.get("/api/v2/analytics/trends").status_code == 401
