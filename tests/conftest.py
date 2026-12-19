@@ -32,3 +32,9 @@ def authenticated_db_client(monkeypatch):
     app.dependency_overrides.clear()
     Base.metadata.drop_all(engine)
     engine.dispose()
+
+
+@pytest.fixture
+def auth_client(authenticated_db_client):
+    """Compatibility alias for authentication tests using the shared DB fixture."""
+    return authenticated_db_client
