@@ -87,3 +87,57 @@ def test_secret_redaction_patterns():
 
 def test_redaction_caps_input_length():
     assert len(redact("x" * 5000)) == 4000
+
+
+
+def test_scope_hostname_is_normalised_before_exact_match():
+    response = register_target(scope_hosts=["QA.EXAMPLE.TEST."])
+    assert response.status_code == 201
+    assert response.json()["scope_hosts"] == ["qa.example.test"]
+
+
+def test_scope_rejects_scheme_port_and_path_entries():
+    for invalid_host in ("https://qa.example.test", "qa.example.test:443", "qa.example.test/admin"):
+        response = register_target(scope_hosts=[invalid_host])
+        assert response.status_code == 422
+
+
+def test_scope_rejects_duplicate_hosts_after_normalisation():
+    response = register_target(scope_hosts=["qa.example.test", "QA.EXAMPLE.TEST."])
+    assert response.status_code == 422
+
+
+def test_target_url_rejects_embedded_credentials():
+    response = register_target(url="https://user:password@qa.example.test")
+    assert response.status_code == 422
+
+
+def test_excluded_paths_must_be_absolute_and_canonical():
+    for invalid_path in ("logout", "/safe/../admin", "/safe\\\\admin", "/search?q=test", "//other.example.test/path"):
+        response = client.post(
+            "/api/targets",
+            json={
+                "name": "QA application",
+                "url": "https://qa.example.test",
+                "environment": "qa",
+                "authorisation_reference": "SEC-TEST-001",
+                "scope_hosts": ["qa.example.test"],
+                "excluded_paths": [invalid_path],
+            },
+        )
+        assert response.status_code == 422
+
+
+def test_excluded_paths_accept_valid_absolute_path():
+    response = client.post(
+        "/api/targets",
+        json={
+            "name": "QA application",
+            "url": "https://qa.example.test",
+            "environment": "qa",
+            "authorisation_reference": "SEC-TEST-001",
+            "scope_hosts": ["qa.example.test"],
+            "excluded_paths": ["/logout", "/account/settings"],
+        },
+    )
+    assert response.status_code == 201
