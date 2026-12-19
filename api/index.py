@@ -1566,6 +1566,94 @@ def analytics_trends_v2(
     }
 
 
+@app.get("/api/v2/analytics/recurrence")
+def analytics_recurrence_v2(
+    target_id: str | None = Query(default=None),
+    limit: int = Query(default=500, ge=1, le=5000),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Group recorded findings across assessments using a transparent location/rule fingerprint."""
+    filters = [Finding.workspace_id == context["workspace_id"]]
+    if target_id:
+        filters.append(Finding.target_id == target_id)
+    rows = db.execute(
+        select(
+            Finding.id, Finding.target_id, Target.name, Finding.assessment_id,
+            Finding.rule_id, Finding.title, Finding.severity, Finding.confidence,
+            Finding.module, Finding.filename, Finding.line, Finding.status,
+            Finding.created_at,
+        )
+        .join(Target, Target.id == Finding.target_id)
+        .where(*filters)
+        .order_by(Finding.created_at.asc(), Finding.id.asc())
+        .limit(limit)
+    ).all()
+    grouped = {}
+    for row in rows:
+        (
+            finding_id, item_target_id, target_name, assessment_id, rule_id,
+            title, severity, confidence, module, filename, line, status, created_at,
+        ) = row
+        fingerprint = (item_target_id, rule_id, module, filename, line)
+        item = grouped.setdefault(fingerprint, {
+            "fingerprint": {
+                "target_id": item_target_id, "rule_id": rule_id,
+                "module": module, "filename": filename, "line": line,
+            },
+            "target_name": target_name,
+            "title": title,
+            "severity": severity,
+            "confidence": confidence,
+            "observations": [],
+            "_assessment_ids": set(),
+            "_statuses": {},
+        })
+        item["observations"].append({
+            "finding_id": finding_id,
+            "assessment_id": assessment_id,
+            "status": status,
+            "created_at": created_at.isoformat() if created_at else None,
+        })
+        if assessment_id:
+            item["_assessment_ids"].add(assessment_id)
+        item["_statuses"][status] = item["_statuses"].get(status, 0) + 1
+
+    findings = []
+    for item in grouped.values():
+        assessment_ids = item.pop("_assessment_ids")
+        status_counts = item.pop("_statuses")
+        observations = item["observations"]
+        recurrence_count = len(assessment_ids)
+        item["assessments_observed"] = recurrence_count
+        item["observations_total"] = len(observations)
+        item["recurrence"] = "recurring" if recurrence_count >= 2 else "single_observation"
+        item["first_seen"] = observations[0]["created_at"]
+        item["last_seen"] = observations[-1]["created_at"]
+        item["latest_status"] = observations[-1]["status"]
+        item["status_counts"] = status_counts
+        findings.append(item)
+    findings.sort(
+        key=lambda item: (
+            item["recurrence"] != "recurring",
+            -item["assessments_observed"],
+            item["target_name"].lower(),
+            item["fingerprint"]["filename"].lower(),
+            item["fingerprint"]["line"],
+        )
+    )
+    recurring = sum(1 for item in findings if item["recurrence"] == "recurring")
+    return {
+        "records_considered": len(rows),
+        "finding_fingerprints": len(findings),
+        "recurring_fingerprints": recurring,
+        "single_observation_fingerprints": len(findings) - recurring,
+        "findings": findings,
+        "fingerprint_definition": "Same workspace target, rule ID, module, filename, and line number. This is a deterministic heuristic, not semantic code matching.",
+        "limitations": "Only stored findings within the query limit are considered. Line moves, file renames, code refactors, and rule changes can split one underlying issue into separate fingerprints. Repeated observations do not prove that a prior remediation failed unless the finding lifecycle and code context are independently reviewed.",
+    }
+
+
 @app.get("/api/v2/analytics/posture")
 def analytics_posture_v2(
     context: dict[str, Any] = Depends(authenticated_context),
