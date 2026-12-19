@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from api.database import Assessment, Target, WorkerJob, get_session_factory
 from worker.queue import claim_next_job, complete_job, fail_job
+from worker.registry import heartbeat, mark_offline
 
 
 def process_passive_preflight(db, job: WorkerJob) -> None:
@@ -51,11 +52,13 @@ def run_once(*, worker_id: str | None = None, lease_seconds: int = 60) -> dict:
     identity = worker_id or os.getenv("WORKER_ID") or socket.gethostname()
     db = factory()
     try:
+        heartbeat(db, worker_id=identity, version="0.1.0")
         job = claim_next_job(db, worker_id=identity, lease_seconds=lease_seconds)
         if job is None:
             db.commit()
             return {"status": "idle"}
         job_id, token, job_type = job.id, job.lease_token, job.job_type
+        heartbeat(db, worker_id=identity, version="0.1.0", last_job_id=job_id)
         db.commit()
 
         try:
@@ -90,13 +93,26 @@ def main() -> None:
     args = parser.parse_args()
     if not 0.5 <= args.poll_seconds <= 60:
         parser.error("--poll-seconds must be between 0.5 and 60")
-    while True:
-        result = run_once(worker_id=args.worker_id)
-        print(result, flush=True)
-        if args.once:
-            break
-        if result["status"] == "idle":
-            time.sleep(args.poll_seconds)
+    identity = args.worker_id or os.getenv("WORKER_ID") or socket.gethostname()
+    try:
+        while True:
+            result = run_once(worker_id=identity)
+            print(result, flush=True)
+            if args.once:
+                break
+            if result["status"] == "idle":
+                time.sleep(args.poll_seconds)
+    except KeyboardInterrupt:
+        print({"status": "stopping"}, flush=True)
+    finally:
+        factory = get_session_factory()
+        if factory is not None:
+            db = factory()
+            try:
+                mark_offline(db, worker_id=identity)
+                db.commit()
+            finally:
+                db.close()
 
 
 if __name__ == "__main__":
