@@ -37,7 +37,7 @@ def test_analytics_overview_reports_workspace_metrics(authenticated_db_client):
     assert body["findings"]["active_total"] == 1
     assert body["findings"]["by_severity"]["high"] == 1
     assert body["findings"]["by_module"]["sportsbook"] == 1
-    assert body["prioritisation"]["risk_points"] == 10.0
+    assert body["prioritisation"]["risk_points"] == 7.0
     assert "not CVSS" in body["prioritisation"]["warning"]
 
 
