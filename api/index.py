@@ -128,7 +128,7 @@ class WorkspaceMemberIn(BaseModel):
     @classmethod
     def normalise_member_email(cls, value: str) -> str:
         email = value.strip().lower()
-        if not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+", email):
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
             raise ValueError("Enter a valid email address")
         return email
 
