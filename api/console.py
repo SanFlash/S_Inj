@@ -1,9 +1,9 @@
-from fastapi import APIRouter
+from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
-router = APIRouter()
+app = FastAPI(title="SQLGuard AI Workspace Console")
 
-@router.get("/console", response_class=HTMLResponse)
+@app.get("/", response_class=HTMLResponse)
 def console():
     return HTMLResponse("""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SQLGuard AI · Workspace</title>
