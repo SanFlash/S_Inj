@@ -120,3 +120,16 @@ Migration `0005_worker_jobs` adds a persistent PostgreSQL-backed job table. The 
 - Jobs are workspace-scoped and tied to one assessment. No user-provided executable payload is stored.
 
 This is queue infrastructure only. It is not yet connected to assessment creation, and no worker process, heartbeat service, or target network activity is enabled. PostgreSQL is required for reliable multi-worker row-lock semantics; SQLite is used only for functional tests. The worker must run as a separate long-lived service, never inside a Vercel Function.
+
+
+### Passive preflight worker runtime
+
+Assessment creation now inserts a `passive_preflight` job in the same database transaction as the assessment and audit event. Cancelling a queued assessment also cancels its queued job. The separate worker can be started with:
+
+```bash
+DATABASE_URL=postgresql+psycopg://... python -m worker.runtime
+```
+
+Use `python -m worker.runtime --once` to claim at most one job and exit. Set `WORKER_ID` to a stable, unique worker identifier when running multiple instances.
+
+The current handler validates only persisted workspace, target, authorisation-reference and exact hostname-scope metadata. It does not resolve DNS or make HTTP requests. A completed assessment at this stage means **preflight metadata validation completed**, not that a SQL injection scan ran or that the target is vulnerability-free. PostgreSQL is required for reliable concurrent claims using row locks. Do not start the worker until migrations are applied and the worker's database role is provisioned with only the required permissions.
