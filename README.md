@@ -259,3 +259,10 @@ Snapshots are manual and are not continuous monitoring. Historical posture befor
 The authenticated endpoint `GET /api/v2/analytics/monitoring` compares the two most recent workspace posture snapshots. It reports deltas in heuristic risk points, active finding totals, active severity counts, and overdue active remediation. It emits review alerts when risk points, critical/high findings, or overdue remediation increase. When only one snapshot exists, it asks for a second capture before comparison is possible.
 
 The console's **Historical security posture** panel displays the comparison and generated alerts. Alerts are calculated on request; they are not scheduled notifications. The platform does not yet run automatic recurring snapshots, continuously monitor targets, or send email/chat notifications. Use the manual snapshot action to capture a new point-in-time record. Comparison metrics remain heuristic and do not establish exploitability, remediation effectiveness, or security compliance.
+
+
+### Scheduled posture snapshots (Vercel Cron)
+
+Vercel Cron is configured in `vercel.json` to call `GET /api/v2/internal/cron/posture-snapshots` daily at 03:00 UTC. Configure a strong, random `CRON_SECRET` environment variable in the Vercel project settings for the deployment environment. Vercel sends this value as a Bearer token to the cron endpoint; requests without the matching secret are rejected. Redeploy after adding the environment variable and cron configuration.
+
+The job captures one workspace-scoped snapshot per workspace and marks each record with `capture_source: scheduled_cron`. The route does not send notifications or run active scans. Alert comparison remains request-driven through `GET /api/v2/analytics/monitoring`; persistent alert inboxes and email/chat delivery are not implemented. Confirm that the configured database has migration 0010 applied before enabling the cron.
