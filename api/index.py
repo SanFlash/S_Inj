@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+from io import BytesIO
 import ipaddress
 import os
 import re
@@ -890,7 +891,7 @@ def list_evidence_v2(
 @app.get("/api/v2/assessments/{assessment_id}/report")
 def assessment_report_v2(
     assessment_id: str,
-    format: str = Query(default="json", pattern="^(json|csv)$"),
+    format: str = Query(default="json", pattern="^(json|csv|pdf)$"),
     context: dict[str, Any] = Depends(authenticated_context),
     db: Session = Depends(get_db),
 ):
@@ -945,6 +946,120 @@ def assessment_report_v2(
     }
     if format == "json":
         return report
+    if format == "pdf":
+        from xml.sax.saxutils import escape
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.units import mm
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
+
+        buffer = BytesIO()
+        document = SimpleDocTemplate(
+            buffer, pagesize=A4, rightMargin=17 * mm, leftMargin=17 * mm,
+            topMargin=18 * mm, bottomMargin=18 * mm,
+            title="SQLGuard AI Security Assessment Report", author="SQLGuard AI",
+        )
+        styles = getSampleStyleSheet()
+        styles.add(ParagraphStyle(
+            name="SGSmall", parent=styles["BodyText"], fontSize=8,
+            leading=10, textColor=colors.HexColor("#334155"),
+        ))
+        styles.add(ParagraphStyle(
+            name="SGSection", parent=styles["Heading2"],
+            textColor=colors.HexColor("#0f766e"), spaceBefore=12, spaceAfter=7,
+        ))
+        story = [
+            Paragraph("SQLGuard AI", styles["Title"]),
+            Paragraph("Security Assessment Report", styles["Heading2"]),
+            Paragraph("Generated: " + escape(datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")), styles["SGSmall"]),
+            Spacer(1, 8), Paragraph("Executive summary", styles["SGSection"]),
+        ]
+        summary_rows = [
+            ["Target", escape(target.name if target else "Unknown target")],
+            ["Hostname", escape(target.hostname if target else "Unavailable")],
+            ["Environment", escape(target.environment if target else "Unknown")],
+            ["Authorisation reference", escape(target.authorisation_reference if target else "Unavailable")],
+            ["Assessment ID", escape(assessment.id)],
+            ["Assessment status", escape(assessment.status)],
+            ["Assessment mode", escape(assessment.mode)],
+            ["Module", escape(assessment.module)],
+            ["Findings", str(len(findings))],
+            ["Evidence records", str(len(evidence))],
+        ]
+        summary_table = Table(summary_rows, colWidths=[48 * mm, 118 * mm], hAlign="LEFT")
+        summary_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#e2e8f0")),
+            ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#0f172a")),
+            ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        story.extend([summary_table, Paragraph("Severity distribution", styles["SGSection"])])
+        severity_data = [
+            ["Critical", "High", "Medium", "Low", "Info"],
+            [str(report["summary"]["by_severity"][level]) for level in ("critical", "high", "medium", "low", "info")],
+        ]
+        severity_table = Table(severity_data, colWidths=[33.2 * mm] * 5)
+        severity_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f766e")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 7),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ]))
+        story.extend([severity_table, Paragraph("Findings and recommendations", styles["SGSection"])])
+        if not findings:
+            story.append(Paragraph("No findings are recorded for this assessment.", styles["BodyText"]))
+        for index, item in enumerate(findings, start=1):
+            detail_rows = [
+                [Paragraph("<b>Severity</b>", styles["SGSmall"]), Paragraph(escape(str(item.severity)), styles["SGSmall"]),
+                 Paragraph("<b>Status</b>", styles["SGSmall"]), Paragraph(escape(str(item.status)), styles["SGSmall"])],
+                [Paragraph("<b>Rule / CWE</b>", styles["SGSmall"]), Paragraph(escape(str(item.rule_id or "")) + " / " + escape(str(item.cwe or "")), styles["SGSmall"]),
+                 Paragraph("<b>Module</b>", styles["SGSmall"]), Paragraph(escape(str(item.module or "")), styles["SGSmall"])],
+                [Paragraph("<b>Location</b>", styles["SGSmall"]), Paragraph(escape(str(item.filename or "")) + (":" + str(item.line) if item.line else ""), styles["SGSmall"]), "", ""],
+                [Paragraph("<b>Evidence</b>", styles["SGSmall"]), Paragraph(escape(str(item.evidence or ""))[:1800], styles["SGSmall"]), "", ""],
+                [Paragraph("<b>Recommendation</b>", styles["SGSmall"]), Paragraph(escape(str(item.remediation or "Review and remediate using parameterised queries."))[:1800], styles["SGSmall"]), "", ""],
+            ]
+            detail = Table(detail_rows, colWidths=[25 * mm, 58 * mm, 25 * mm, 58 * mm])
+            detail.setStyle(TableStyle([
+                ("SPAN", (1, 2), (3, 2)), ("SPAN", (1, 3), (3, 3)), ("SPAN", (1, 4), (3, 4)),
+                ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#e2e8f0")),
+                ("BACKGROUND", (2, 0), (2, 1), colors.HexColor("#e2e8f0")),
+                ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]))
+            story.append(KeepTogether([
+                Paragraph(str(index) + ". " + escape(str(item.title or "Untitled finding")), styles["Heading3"]),
+                detail, Spacer(1, 8),
+            ]))
+        story.append(Paragraph(
+            "<b>Scope and limitations:</b> This report contains passive/source-review records only. "
+            "It does not imply active probing, exploit verification, complete application coverage, "
+            "or proof that unreported vulnerabilities are absent. Evidence redaction is pattern-based "
+            "and is not guaranteed to remove every secret or personal data item.",
+            styles["SGSmall",
+        ]))
+        def add_page_number(canvas, doc):
+            canvas.saveState()
+            canvas.setFont("Helvetica", 8)
+            canvas.setFillColor(colors.HexColor("#64748b"))
+            canvas.drawString(17 * mm, 10 * mm, "SQLGuard AI · Confidential workspace report")
+            canvas.drawRightString(A4[0] - 17 * mm, 10 * mm, "Page " + str(doc.page))
+            canvas.restoreState()
+        document.build(story, onFirstPage=add_page_number, onLaterPages=add_page_number)
+        return Response(
+            content=buffer.getvalue(), media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="sqlguard-assessment-' + assessment.id + '.pdf"'},
+        )
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(["record_type", "id", "severity", "status", "title", "module", "filename", "line", "cwe", "content"])
