@@ -53,3 +53,24 @@ python -m alembic upgrade head
 ```
 
 The initial migration creates identity and workspace tables only. It does not yet migrate target, assessment, finding or audit records. CI smoke-tests the migration against SQLite; production PostgreSQL provisioning still requires a controlled migration run and backup.
+
+
+## Workspace-scoped operational API v2
+
+Migration `0002_workspace_records` adds persistent workspace-scoped targets, assessment intents, findings and audit events. Apply migrations with:
+
+```bash
+python -m alembic upgrade head
+```
+
+The authenticated API is available under `/api/v2`:
+- `POST/GET /api/v2/targets`
+- `POST /api/v2/assessments`
+- `POST /api/v2/reviews/source`
+- `GET /api/v2/findings`
+- `PATCH /api/v2/findings/{finding_id}`
+- `GET /api/v2/audit`
+
+Every v2 query is scoped to the workspace resolved from the signed token and checked against current database membership. Owner/admin roles can register targets; owner/admin/analyst roles can request passive assessments, submit source reviews and triage findings. Viewers are read-only. Source review is passive text analysis; assessment requests are persisted but no scanner worker runs.
+
+The earlier unversioned endpoints remain a local/demo compatibility surface and still use process memory. Do not expose them to production traffic. A later release must remove or disable them and update the dashboard to use the authenticated v2 API.
