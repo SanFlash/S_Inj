@@ -266,3 +266,15 @@ The console's **Historical security posture** panel displays the comparison and 
 Vercel Cron is configured in `vercel.json` to call `GET /api/v2/internal/cron/posture-snapshots` daily at 03:00 UTC. Configure a strong, random `CRON_SECRET` environment variable in the Vercel project settings for the deployment environment. Vercel sends this value as a Bearer token to the cron endpoint; requests without the matching secret are rejected. Redeploy after adding the environment variable and cron configuration.
 
 The job captures one workspace-scoped snapshot per workspace and marks each record with `capture_source: scheduled_cron`. The route does not send notifications or run active scans. Alert comparison remains request-driven through `GET /api/v2/analytics/monitoring`; persistent alert inboxes and email/chat delivery are not implemented. Confirm that the configured database has migration 0010 applied before enabling the cron.
+
+
+### Persistent security alert centre
+
+Migration `0011_security_alerts` adds a workspace-scoped alert inbox with deduplication fingerprints, severity, message, occurrence count, first/last seen timestamps, acknowledgement and resolution state.
+
+- `POST /api/v2/alerts/evaluate` persists alerts from the latest two posture snapshots. Re-evaluating the same snapshot pair does not create duplicate alerts.
+- `GET /api/v2/alerts?status=open&limit=100` lists workspace alerts.
+- `PATCH /api/v2/alerts/{alert_id}` accepts `{"status":"acknowledged"}` or `{"status":"resolved"}`. Any workspace member may acknowledge; owners/admins may resolve.
+- The console includes an Alert Centre with evaluation, acknowledgement and resolution controls.
+
+Alert persistence is request-driven; evaluation is not yet automatically triggered by cron. No email, Slack, SMS or push delivery is implemented. Configure and apply migration 0011 before using these endpoints.
