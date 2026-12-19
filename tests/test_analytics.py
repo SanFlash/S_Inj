@@ -250,3 +250,76 @@ def test_lifecycle_analytics_is_workspace_scoped_and_requires_authentication(aut
     assert other.json()["finding_status_transitions"] == 0
     assert other.json()["reopened_after_resolution"] == 0
     assert client.get("/api/v2/analytics/lifecycle").status_code == 401
+
+
+def test_remediation_effectiveness_and_executive_pdf_are_workspace_scoped(authenticated_db_client):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "effectiveness-owner@example.test")
+    target = client.post("/api/v2/targets", headers=headers, json={
+        "name": "Effectiveness QA", "url": "https://effectiveness-qa.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-EFFECTIVENESS",
+        "scope_hosts": ["effectiveness-qa.example.test"], "excluded_paths": [],
+    })
+    assert target.status_code == 201
+    review = client.post("/api/v2/reviews/source", headers=headers, json={
+        "target_id": target.json()["id"], "module": "payments",
+        "filename": "payment_queries.py",
+        "source": 'cursor.execute(f"SELECT * FROM payments WHERE id={payment_id}")',
+    })
+    assert review.status_code == 201
+    finding_id = review.json()["findings"][0]["id"]
+    resolved = client.patch("/api/v2/findings/" + finding_id, headers=headers, json={
+        "status": "resolved", "note": "Reviewed remediation",
+    })
+    assert resolved.status_code == 200
+    plan = client.put("/api/v2/findings/" + finding_id + "/remediation", headers=headers, json={
+        "status": "verified", "notes": "Manual review completed",
+    })
+    assert plan.status_code == 200
+
+    result = client.get("/api/v2/analytics/remediation-effectiveness", headers=headers)
+    assert result.status_code == 200
+    body = result.json()
+    assert body["plans_total"] == 1
+    assert body["verified_total"] == 1
+    assert body["verified_with_resolved_finding"] == 1
+    assert body["verified_with_active_finding"] == 0
+    assert body["verified_and_resolved_share_percent"] == 100.0
+    assert body["by_module"]["payments"]["linked_findings_resolved"] == 1
+    assert "not proof of remediation effectiveness" in body["limitations"]
+
+    json_report = client.get("/api/v2/analytics/executive-report?format=json", headers=headers)
+    assert json_report.status_code == 200
+    assert json_report.json()["remediation_effectiveness"]["verified_total"] == 1
+    pdf_report = client.get("/api/v2/analytics/executive-report?format=pdf", headers=headers)
+    assert pdf_report.status_code == 200
+    assert pdf_report.headers["content-type"].startswith("application/pdf")
+    assert pdf_report.content.startswith(b"%PDF")
+
+
+def test_remediation_effectiveness_is_workspace_scoped_and_requires_authentication(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "effectiveness-a@example.test")
+    headers_b = _analytics_workspace(client, "effectiveness-b@example.test")
+    target = client.post("/api/v2/targets", headers=headers_a, json={
+        "name": "Private Effectiveness QA", "url": "https://private-effectiveness.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-PRIVATE-EFFECTIVENESS",
+        "scope_hosts": ["private-effectiveness.example.test"], "excluded_paths": [],
+    })
+    review = client.post("/api/v2/reviews/source", headers=headers_a, json={
+        "target_id": target.json()["id"], "module": "casino",
+        "filename": "casino_queries.py",
+        "source": 'cursor.execute(f"SELECT * FROM games WHERE id={game_id}")',
+    })
+    finding_id = review.json()["findings"][0]["id"]
+    plan = client.put("/api/v2/findings/" + finding_id + "/remediation", headers=headers_a, json={
+        "status": "planned", "notes": "Pending developer review",
+    })
+    assert plan.status_code == 200
+    own = client.get("/api/v2/analytics/remediation-effectiveness", headers=headers_a)
+    other = client.get("/api/v2/analytics/remediation-effectiveness", headers=headers_b)
+    assert own.status_code == 200
+    assert own.json()["plans_total"] == 1
+    assert other.status_code == 200
+    assert other.json()["plans_total"] == 0
+    assert client.get("/api/v2/analytics/remediation-effectiveness").status_code == 401
