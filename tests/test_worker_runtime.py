@@ -36,15 +36,40 @@ def test_api_assessment_creates_passive_preflight_job(authenticated_db_client):
             pass
 
 
-def test_preflight_rejects_target_outside_stored_scope(queue_db):
-    db, workspace_id, assessment_id = queue_db
-    target = db.query(Target).one()
-    target.scope_hosts = ["other.example.test"]
-    db.commit()
-    job = enqueue_job(
-        db, workspace_id=workspace_id, assessment_id=assessment_id,
-        job_type="passive_preflight",
-    )
-    db.commit()
-    with pytest.raises(ValueError, match="approved scope"):
-        process_passive_preflight(db, job)
+def test_preflight_rejects_target_outside_stored_scope():
+    import uuid
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from api.database import AppUser, Base, Workspace
+
+    engine = create_engine("sqlite+pysqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine, expire_on_commit=False)()
+    user_id, workspace_id, target_id, assessment_id = [str(uuid.uuid4()) for _ in range(4)]
+    try:
+        db.add(AppUser(id=user_id, email="scope-worker@example.test", password_hash="unused", display_name="Scope Worker"))
+        db.add(Workspace(id=workspace_id, name="Scope Workspace", created_by=user_id))
+        target = Target(
+            id=target_id, workspace_id=workspace_id, name="QA target",
+            base_url="https://qa.example.test", hostname="qa.example.test",
+            environment="qa", authorisation_reference="AUTH-SCOPE-TEST",
+            scope_hosts=["other.example.test"], excluded_paths=[], created_by=user_id,
+        )
+        assessment = Assessment(
+            id=assessment_id, workspace_id=workspace_id, target_id=target_id,
+            requested_by=user_id, mode="passive", module="general", status="queued",
+        )
+        db.add_all([target, assessment])
+        db.commit()
+        job = enqueue_job(
+            db, workspace_id=workspace_id, assessment_id=assessment_id,
+            job_type="passive_preflight",
+        )
+        db.commit()
+        with pytest.raises(ValueError, match="approved scope"):
+            process_passive_preflight(db, job)
+    finally:
+        db.close()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
