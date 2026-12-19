@@ -170,7 +170,9 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 })
     return findings
-\n\nclass AssessmentIn(BaseModel):
+
+
+class AssessmentIn(BaseModel):
     target_id: str
     mode: str = Field(default="passive", pattern="^(passive|source_review)$")
     module: str = Field(default="general", pattern="^(general|sportsbook|casino|player_management|wallet|payments|bonus_engine|backoffice|api)$")
@@ -270,7 +272,9 @@ def create_source_review(payload: SourceReviewIn):
         "findings": results,
         "message": "Passive source-pattern review completed. This is heuristic triage, not proof of exploitability.",
     }
-\n\n@app.get("/api/findings")
+
+
+@app.get("/api/findings")
 def list_findings():
     return FINDINGS
 
