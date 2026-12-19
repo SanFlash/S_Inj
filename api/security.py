@@ -35,7 +35,7 @@ def session_secret() -> str:
     return secret
 
 
-def create_access_token(subject: str, workspace_id: str, role: str, expires_minutes: int = 30) -> str:
+def create_access_token(subject: str, workspace_id: str, role: str, expires_minutes: int = 30, token_version: int = 0) -> str:
     if not subject or not workspace_id or role not in {"owner", "admin", "analyst", "viewer"}:
         raise ValueError("A valid user, workspace and role are required")
     if expires_minutes < 1 or expires_minutes > 60:
@@ -60,5 +60,5 @@ def decode_access_token(token: str) -> dict[str, Any]:
         algorithms=[ALGORITHM],
         issuer="sqlguard-ai",
         audience="sqlguard-api",
-        options={"require": ["sub", "workspace_id", "role", "iat", "exp", "iss", "aud"]},
+        options={"require": ["sub", "workspace_id", "role", "ver", "iat", "exp", "iss", "aud"]},
     )
