@@ -229,3 +229,10 @@ The authenticated endpoint `GET /api/v2/analytics/remediation-effectiveness` com
 The authenticated endpoint `GET /api/v2/analytics/executive-report?format=json` returns a workspace-level JSON summary. Use `GET /api/v2/analytics/executive-report?format=pdf` to download the executive PDF summary. The console includes a **Remediation outcome intelligence** panel and a PDF download control.
 
 These metrics are workflow correlations, not proof of remediation effectiveness or causality. A verified remediation is a human review disposition. The report summarises passive/source-review records and workflow metadata; it is not an active penetration test, exploit validation, compliance attestation, or proof that a target is secure.
+
+
+### Developer workload and escalation analytics
+
+The authenticated endpoint `GET /api/v2/analytics/team-workload` summarises current remediation assignments for active workspace members and unassigned plans. It reports active, overdue, and due-within-seven-days workload; status and active-finding severity breakdowns; and a limited plan decision timing measure. The console includes a **Developer workload & escalation** panel.
+
+This endpoint is not a developer productivity or performance score. It reports current assignments and workflow states only; historical assignment changes, effort, code quality, and actual fix time are not inferred. Dates are evaluated in UTC.
