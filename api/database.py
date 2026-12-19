@@ -239,6 +239,27 @@ class SecurityPostureSnapshot(Base):
     __table_args__ = (Index("ix_posture_snapshots_workspace_captured", "workspace_id", "captured_at"),)
 
 
+class SecurityAlert(Base):
+    __tablename__ = "security_alerts"
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    fingerprint: Mapped[str] = mapped_column(String(160), nullable=False)
+    code: Mapped[str] = mapped_column(String(80), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    message: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    occurrences: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    first_seen_at: Mapped[object] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[object] = mapped_column(DateTime(timezone=True), nullable=False)
+    acknowledged_by_user_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True)
+    acknowledged_at: Mapped[object | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[object | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "fingerprint", name="uq_security_alert_workspace_fingerprint"),
+        Index("ix_security_alert_workspace_status", "workspace_id", "status"),
+    )
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
