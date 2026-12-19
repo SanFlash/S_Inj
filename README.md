@@ -37,7 +37,7 @@ pip install -r requirements.txt
 pytest -q
 ```
 
-GitHub Actions runs the same test suite on pushes and pull requests to `main`. The tests cover API health, dashboard delivery, exact hostname scope enforcement, passive assessment request behaviour, unknown target rejection, and secret redaction.
+GitHub Actions runs the same test suite on pushes and pull requests to `main`. The tests cover API health, dashboard delivery, exact hostname scope enforcement, hostname normalisation, credential rejection, excluded-path validation, passive assessment request behaviour, unknown target rejection, and secret redaction.
 
 ## Vercel
 
