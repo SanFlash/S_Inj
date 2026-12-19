@@ -50,6 +50,18 @@ def test_assessment_can_be_listed_viewed_and_cancelled(authenticated_db_client):
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"
 
+    from api.database import WorkerJob
+    generator = client.app.dependency_overrides[get_db]()
+    db = next(generator)
+    try:
+        job = db.query(WorkerJob).filter_by(assessment_id=assessment_id).one()
+        assert job.status == "cancelled"
+    finally:
+        try:
+            next(generator)
+        except StopIteration:
+            pass
+
     repeated = client.post("/api/v2/assessments/" + assessment_id + "/cancel", headers=headers)
     assert repeated.status_code == 409
 
