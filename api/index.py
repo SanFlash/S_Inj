@@ -1008,6 +1008,7 @@ def create_source_review_v2(
                 previous_status=None,
                 new_status="open",
                 note="Finding created by passive source review.",
+                created_at=datetime.now(timezone.utc),
             ))
     record_audit(db, context, "source_review_completed", "target", target.id, {"filename": payload.filename, "findings_count": len(results)})
     db.commit()
@@ -1074,6 +1075,7 @@ def update_finding_status_v2(
             previous_status=previous,
             new_status=payload.status,
             note=payload.note.strip() if payload.note and payload.note.strip() else None,
+            created_at=datetime.now(timezone.utc),
         ))
         record_audit(db, context, "finding_status_changed:" + previous + "_to_" + payload.status, "finding", finding.id)
         db.commit()
