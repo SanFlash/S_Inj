@@ -1566,6 +1566,70 @@ def analytics_trends_v2(
     }
 
 
+@app.get("/api/v2/analytics/lifecycle")
+def analytics_lifecycle_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Summarise recorded resolution/reopen events and remediation timing in one workspace."""
+    workspace_id = context["workspace_id"]
+    events = db.execute(
+        select(
+            FindingEvent.finding_id, FindingEvent.previous_status,
+            FindingEvent.new_status, FindingEvent.created_at,
+            Finding.title, Finding.severity, Finding.module, Finding.target_id,
+            Target.name,
+        )
+        .join(Finding, Finding.id == FindingEvent.finding_id)
+        .join(Target, Target.id == Finding.target_id)
+        .where(FindingEvent.workspace_id == workspace_id)
+        .order_by(FindingEvent.created_at.asc(), FindingEvent.id.asc())
+    ).all()
+    state = {}
+    reopened = []
+    resolution_durations = []
+    resolved_count = 0
+    for row in events:
+        finding_id, previous, new, created_at, title, severity, module, target_id, target_name = row
+        if finding_id not in state:
+            state[finding_id] = {"resolved_at": None, "was_resolved": False}
+        item = state[finding_id]
+        if new == "resolved" and previous in {"open", "confirmed"}:
+            resolved_count += 1
+            item["resolved_at"] = created_at
+            item["was_resolved"] = True
+        elif new in {"open", "confirmed"} and previous == "resolved" and item["was_resolved"]:
+            reopened.append({
+                "finding_id": finding_id, "title": title, "severity": severity,
+                "module": module, "target_id": target_id, "target_name": target_name,
+                "reopened_at": created_at.isoformat() if created_at else None,
+                "resolved_at": item["resolved_at"].isoformat() if item["resolved_at"] else None,
+            })
+            item["resolved_at"] = None
+            item["was_resolved"] = False
+
+    remediation_rows = db.execute(
+        select(
+            FindingRemediation.status, FindingRemediation.created_at,
+            FindingRemediation.updated_at, FindingRemediation.due_date,
+        ).where(FindingRemediation.workspace_id == workspace_id)
+    ).all()
+    durations = []
+    for status, created_at, updated_at, due_date in remediation_rows:
+        if status in {"verified", "rejected"} and created_at and updated_at:
+            durations.append(max(0.0, (updated_at - created_at).total_seconds() / 86400))
+    return {
+        "finding_status_transitions": len(events),
+        "resolution_transitions_recorded": resolved_count,
+        "reopened_after_resolution": len(reopened),
+        "reopened_findings": reopened,
+        "remediation_plans_total": len(remediation_rows),
+        "remediation_plans_decided": len(durations),
+        "mean_days_to_remediation_decision": round(sum(durations) / len(durations), 2) if durations else None,
+        "limitations": "Reopen detection is based on status transitions for the same finding record only; a newly created finding with a similar fingerprint is not automatically linked. Remediation decision timing measures plan creation to last update for currently verified/rejected plans, not proven fix time or full SLA performance. Missing historical events cannot be reconstructed.",
+    }
+
+
 @app.get("/api/v2/analytics/recurrence")
 def analytics_recurrence_v2(
     target_id: str | None = Query(default=None),
