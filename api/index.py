@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import uuid
@@ -10,7 +11,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 APP_VERSION = "0.1.0"
 app = FastAPI(
@@ -51,6 +52,30 @@ def log_event(action: str, target_id: str | None = None) -> None:
     AUDIT.append({"id": str(uuid.uuid4()), "action": action, "target_id": target_id,
                   "at": datetime.now(timezone.utc).isoformat()})
 
+def normalize_hostname(value: str) -> str:
+    """Return a strict canonical hostname/IP or reject ambiguous scope entries."""
+    host = value.strip().lower().rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host or any(char in host for char in "/\\?#@") or "://" in host:
+        raise ValueError("Scope entries must be hostnames or IP addresses without schemes, ports, or paths")
+    try:
+        return ipaddress.ip_address(host).compressed
+    except ValueError:
+        if ":" in host:
+            raise ValueError("Ports and malformed IP addresses are not valid scope host entries")
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ValueError("Invalid internationalised hostname") from exc
+    if len(host) > 253:
+        raise ValueError("Hostname is too long")
+    labels = host.split(".")
+    if any(not label or len(label) > 63 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label) for label in labels):
+        raise ValueError("Invalid hostname format")
+    return host
+
+
 class TargetIn(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     url: HttpUrl
@@ -58,6 +83,38 @@ class TargetIn(BaseModel):
     authorisation_reference: str = Field(min_length=3, max_length=200)
     scope_hosts: list[str] = Field(min_length=1, max_length=20)
     excluded_paths: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("url")
+    @classmethod
+    def reject_url_credentials(cls, value: HttpUrl) -> HttpUrl:
+        if value.username or value.password:
+            raise ValueError("Target URL must not contain embedded credentials")
+        return value
+
+    @field_validator("scope_hosts")
+    @classmethod
+    def validate_scope_hosts(cls, values: list[str]) -> list[str]:
+        normalized = [normalize_hostname(value) for value in values]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("Scope hostnames must be unique after normalisation")
+        return normalized
+
+    @field_validator("excluded_paths")
+    @classmethod
+    def validate_excluded_paths(cls, values: list[str]) -> list[str]:
+        normalized = []
+        for value in values:
+            path = value.strip()
+            if (not path.startswith("/") or path.startswith("//") or
+                    any(char in path for char in ("\\\\", "?", "#")) or
+                    any(ord(char) < 32 for char in path)):
+                raise ValueError("Excluded paths must be absolute URL paths without query strings, fragments, or backslashes")
+            if any(segment in (".", "..") for segment in path.split("/")):
+                raise ValueError("Excluded paths must not contain dot segments")
+            normalized.append(path)
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("Excluded paths must be unique")
+        return normalized
 
 class AssessmentIn(BaseModel):
     target_id: str
@@ -110,8 +167,8 @@ def health():
 
 @app.post("/api/targets", status_code=201)
 def create_target(payload: TargetIn):
-    host = (urlparse(str(payload.url)).hostname or "").lower()
-    scope = [h.lower().strip() for h in payload.scope_hosts]
+    host = normalize_hostname(urlparse(str(payload.url)).hostname or "")
+    scope = payload.scope_hosts
     if host not in scope:
         raise HTTPException(422, "Target URL hostname must be explicitly included in scope_hosts")
     if payload.environment == "production":
