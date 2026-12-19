@@ -27,6 +27,10 @@ app = FastAPI(
     description="Authorised, non-destructive SQL injection security assessment control plane.",
 )
 
+# Expose the separate workspace console under the same deployed ASGI application.
+from api.console import app as console_app
+app.mount("/api/console", console_app)
+
 LEGACY_DEMO_PATHS = {
     "/api/targets",
     "/api/assessments",
