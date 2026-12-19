@@ -116,7 +116,61 @@ class TargetIn(BaseModel):
             raise ValueError("Excluded paths must be unique")
         return normalized
 
-class AssessmentIn(BaseModel):
+
+
+class SourceReviewIn(BaseModel):
+    target_id: str
+    module: str = Field(default="general", pattern="^(general|sportsbook|casino|player_management|wallet|payments|bonus_engine|backoffice|api)$")
+    filename: str = Field(default="source.txt", min_length=1, max_length=200)
+    source: str = Field(min_length=1, max_length=50000)
+
+
+SOURCE_RULES = [
+    {
+        "id": "SG-SQL-001",
+        "title": "Interpolated f-string passed to SQL execution",
+        "severity": "high",
+        "pattern": re.compile(r"\\b(?:execute|executemany)\\s*\\(\\s*f[\\\"']", re.IGNORECASE),
+        "remediation": "Use a parameterised query and pass values separately through the database driver's parameter binding API.",
+    },
+    {
+        "id": "SG-SQL-002",
+        "title": "String concatenation near SQL execution",
+        "severity": "high",
+        "pattern": re.compile(r"\\b(?:execute|executemany)\\s*\\([^\\n]*(?:\\+|\\.format\\s*\\()", re.IGNORECASE),
+        "remediation": "Do not build SQL statements by concatenating or formatting input. Use placeholders and bound parameters.",
+    },
+    {
+        "id": "SG-SQL-003",
+        "title": "Template interpolation passed to query execution",
+        "severity": "high",
+        "pattern": re.compile(r"\\.query\\s*\\(\\s*[`][^\\n]*\\$\\{", re.IGNORECASE),
+        "remediation": "Replace interpolated template strings with the database client's parameterised query interface.",
+    },
+]
+
+
+def review_source(source: str, filename: str, module: str) -> list[dict[str, Any]]:
+    """Passive pattern review only; never imports, evaluates, or executes submitted source."""
+    findings: list[dict[str, Any]] = []
+    for line_number, line in enumerate(source.splitlines(), start=1):
+        for rule in SOURCE_RULES:
+            if rule["pattern"].search(line):
+                findings.append({
+                    "id": str(uuid.uuid4()),
+                    "rule_id": rule["id"],
+                    "title": rule["title"],
+                    "severity": rule["severity"],
+                    "module": module,
+                    "filename": filename,
+                    "line": line_number,
+                    "evidence": redact(line.strip())[:500],
+                    "remediation": rule["remediation"],
+                    "status": "open",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                })
+    return findings
+\n\nclass AssessmentIn(BaseModel):
     target_id: str
     mode: str = Field(default="passive", pattern="^(passive|source_review)$")
     module: str = Field(default="general", pattern="^(general|sportsbook|casino|player_management|wallet|payments|bonus_engine|backoffice|api)$")
@@ -198,7 +252,25 @@ def create_assessment(payload: AssessmentIn):
     log_event("assessment_requested", payload.target_id)
     return job
 
-@app.get("/api/findings")
+
+
+@app.post("/api/reviews/source", status_code=201)
+def create_source_review(payload: SourceReviewIn):
+    if payload.target_id not in TARGETS:
+        raise HTTPException(404, "Target not found")
+    results = review_source(payload.source, payload.filename, payload.module)
+    FINDINGS.extend(results)
+    log_event("source_review_completed", payload.target_id)
+    return {
+        "target_id": payload.target_id,
+        "filename": payload.filename,
+        "module": payload.module,
+        "status": "completed",
+        "findings_count": len(results),
+        "findings": results,
+        "message": "Passive source-pattern review completed. This is heuristic triage, not proof of exploitability.",
+    }
+\n\n@app.get("/api/findings")
 def list_findings():
     return FINDINGS
 
