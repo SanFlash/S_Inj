@@ -4,7 +4,7 @@ import ipaddress
 import os
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -133,7 +133,7 @@ class WorkspaceMemberIn(BaseModel):
         return email
 
 
-class WorkspaceRoleIn(BaseModel):
+class PasswordChangeIn(BaseModel):\n    current_password: str = Field(min_length=1, max_length=1024)\n    new_password: str = Field(min_length=12, max_length=1024)\n\n\nclass WorkspaceRoleIn(BaseModel):
     role: str = Field(pattern="^(owner|admin|analyst|viewer)$")
 
 
@@ -167,7 +167,7 @@ def authenticated_context(
         WorkspaceMember.workspace_id == workspace_id,
     ))
     user = db.get(AppUser, user_id)
-    if not user or not user.is_active or not member:
+    if not user or not user.is_active or not member or claims.get("ver") != user.token_version:
         raise HTTPException(401, "Account or workspace membership is no longer active")
     return {"user": user, "workspace_id": workspace_id, "role": member.role}
 
@@ -346,7 +346,7 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
     membership = WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="owner")
     # Validate signing configuration before committing any account records.
     try:
-        token = create_access_token(user.id, workspace.id, "owner")
+        token = create_access_token(user.id, workspace.id, "owner", token_version=user.token_version)
     except RuntimeError as exc:
         raise HTTPException(503, str(exc))
     try:
@@ -370,14 +370,32 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
 @app.post("/api/auth/login")
 def login(payload: LoginIn, db: Session = Depends(get_db)):
     user = db.scalar(select(AppUser).where(AppUser.email == payload.email))
-    if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
+    now = datetime.now(timezone.utc)
+    if not user or not user.is_active:
         raise HTTPException(401, "Invalid email or password")
+    locked_until = user.locked_until
+    if locked_until and locked_until.tzinfo is None:
+        locked_until = locked_until.replace(tzinfo=timezone.utc)
+    if locked_until and locked_until > now:
+        raise HTTPException(429, "Account temporarily locked after repeated failed sign-in attempts. Try again later.")
+    if not verify_password(payload.password, user.password_hash):
+        user.failed_login_count += 1
+        if user.failed_login_count >= 5:
+            user.failed_login_count = 0
+            user.locked_until = now + timedelta(minutes=15)
+        db.commit()
+        if user.locked_until:
+            raise HTTPException(429, "Account temporarily locked after repeated failed sign-in attempts. Try again later.")
+        raise HTTPException(401, "Invalid email or password")
+    user.failed_login_count = 0
+    user.locked_until = None
+    db.commit()
     membership = db.scalar(
         select(WorkspaceMember).where(WorkspaceMember.user_id == user.id).order_by(WorkspaceMember.created_at)
     )
     if not membership:
         raise HTTPException(403, "No active workspace membership")
-    token = create_access_token(user.id, membership.workspace_id, membership.role)
+    token = create_access_token(user.id, membership.workspace_id, membership.role, token_version=user.token_version)
     workspace = db.get(Workspace, membership.workspace_id)
     return {
         "access_token": token,
@@ -385,6 +403,30 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
         "user": {"id": user.id, "email": user.email, "display_name": user.display_name},
         "workspace": {"id": membership.workspace_id, "name": workspace.name, "role": membership.role},
     }
+
+
+@app.post("/api/auth/logout")
+def logout(context: dict[str, Any] = Depends(authenticated_context), db: Session = Depends(get_db)):
+    user = context["user"]
+    user.token_version += 1
+    db.commit()
+    return {"status": "signed_out", "message": "All existing access tokens for this account have been revoked."}
+
+
+@app.post("/api/auth/change-password")
+def change_password(payload: PasswordChangeIn, context: dict[str, Any] = Depends(authenticated_context),
+                    db: Session = Depends(get_db)):
+    user = context["user"]
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(400, "Current password is incorrect")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(400, "New password must differ from the current password")
+    user.password_hash = hash_password(payload.new_password)
+    user.token_version += 1
+    user.failed_login_count = 0
+    user.locked_until = None
+    db.commit()
+    return {"status": "password_changed", "message": "Password updated. Sign in again with the new password."}
 
 
 @app.get("/api/auth/me")
@@ -420,7 +462,7 @@ def switch_workspace(workspace_id: str, context: dict[str, Any] = Depends(authen
     if not membership:
         raise HTTPException(404, "Workspace not found")
     workspace = db.get(Workspace, workspace_id)
-    token = create_access_token(context["user"].id, workspace_id, membership.role)
+    token = create_access_token(context["user"].id, workspace_id, membership.role, token_version=context["user"].token_version)
     return {"access_token": token, "token_type": "bearer",
             "workspace": {"id": workspace.id, "name": workspace.name, "role": membership.role}}
 
