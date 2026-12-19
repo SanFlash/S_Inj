@@ -183,3 +183,70 @@ def test_recurrence_analytics_is_workspace_scoped_and_target_filter_works(authen
     assert other.status_code == 200
     assert other.json()["finding_fingerprints"] == 0
     assert client.get("/api/v2/analytics/recurrence").status_code == 401
+
+
+def test_lifecycle_analytics_detects_resolved_finding_reopened(authenticated_db_client):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "lifecycle-owner@example.test")
+    target = client.post("/api/v2/targets", headers=headers, json={
+        "name": "Lifecycle QA", "url": "https://lifecycle-qa.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-LIFECYCLE",
+        "scope_hosts": ["lifecycle-qa.example.test"], "excluded_paths": [],
+    })
+    assert target.status_code == 201
+    review = client.post("/api/v2/reviews/source", headers=headers, json={
+        "target_id": target.json()["id"], "module": "wallet",
+        "filename": "wallet_queries.py",
+        "source": 'cursor.execute(f"SELECT balance FROM wallet WHERE id={wallet_id}")',
+    })
+    assert review.status_code == 201
+    finding_id = review.json()["findings"][0]["id"]
+
+    resolved = client.patch("/api/v2/findings/" + finding_id, headers=headers, json={
+        "status": "resolved", "note": "Fix reviewed by QA",
+    })
+    assert resolved.status_code == 200
+    reopened = client.patch("/api/v2/findings/" + finding_id, headers=headers, json={
+        "status": "open", "note": "Issue observed again during regression",
+    })
+    assert reopened.status_code == 200
+
+    response = client.get("/api/v2/analytics/lifecycle", headers=headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["resolution_transitions_recorded"] == 1
+    assert body["reopened_after_resolution"] == 1
+    assert body["reopened_findings"][0]["finding_id"] == finding_id
+    assert body["reopened_findings"][0]["module"] == "wallet"
+    assert "not proven fix time" in body["limitations"]
+
+
+def test_lifecycle_analytics_is_workspace_scoped_and_requires_authentication(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "lifecycle-a@example.test")
+    headers_b = _analytics_workspace(client, "lifecycle-b@example.test")
+    target = client.post("/api/v2/targets", headers=headers_a, json={
+        "name": "Private Lifecycle QA", "url": "https://private-lifecycle.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-PRIVATE-LIFECYCLE",
+        "scope_hosts": ["private-lifecycle.example.test"], "excluded_paths": [],
+    })
+    review = client.post("/api/v2/reviews/source", headers=headers_a, json={
+        "target_id": target.json()["id"], "module": "casino",
+        "filename": "casino.py",
+        "source": 'cursor.execute(f"SELECT * FROM games WHERE id={game_id}")',
+    })
+    finding_id = review.json()["findings"][0]["id"]
+    client.patch("/api/v2/findings/" + finding_id, headers=headers_a, json={
+        "status": "resolved",
+    })
+    client.patch("/api/v2/findings/" + finding_id, headers=headers_a, json={
+        "status": "confirmed",
+    })
+    own = client.get("/api/v2/analytics/lifecycle", headers=headers_a)
+    other = client.get("/api/v2/analytics/lifecycle", headers=headers_b)
+    assert own.status_code == 200
+    assert own.json()["reopened_after_resolution"] == 1
+    assert other.status_code == 200
+    assert other.json()["finding_status_transitions"] == 0
+    assert other.json()["reopened_after_resolution"] == 0
+    assert client.get("/api/v2/analytics/lifecycle").status_code == 401
