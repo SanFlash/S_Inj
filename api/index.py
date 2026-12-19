@@ -1566,6 +1566,163 @@ def analytics_trends_v2(
     }
 
 
+@app.get("/api/v2/analytics/remediation-effectiveness")
+def analytics_remediation_effectiveness_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Report observed remediation dispositions alongside the linked finding's current status."""
+    workspace_id = context["workspace_id"]
+    rows = db.execute(
+        select(
+            FindingRemediation.id, FindingRemediation.status,
+            FindingRemediation.assigned_to_user_id, FindingRemediation.created_at,
+            FindingRemediation.updated_at, FindingRemediation.due_date,
+            Finding.id, Finding.title, Finding.severity, Finding.status,
+            Finding.module, Target.id, Target.name,
+        )
+        .join(Finding, Finding.id == FindingRemediation.finding_id)
+        .join(Target, Target.id == Finding.target_id)
+        .where(FindingRemediation.workspace_id == workspace_id)
+        .order_by(FindingRemediation.updated_at.desc())
+    ).all()
+    by_plan_status = {key: 0 for key in ("planned", "in_progress", "submitted", "verified", "rejected")}
+    by_module = {}
+    by_target = {}
+    verified_total = 0
+    verified_and_resolved = 0
+    verified_but_active = 0
+    rejected_total = 0
+    active_unverified = 0
+    items = []
+    for row in rows:
+        (
+            plan_id, plan_status, assignee, created_at, updated_at, due_date,
+            finding_id, title, severity, finding_status, module, target_id, target_name,
+        ) = row
+        by_plan_status[plan_status] += 1
+        if plan_status == "verified":
+            verified_total += 1
+            if finding_status == "resolved":
+                verified_and_resolved += 1
+            elif finding_status in {"open", "confirmed"}:
+                verified_but_active += 1
+        elif plan_status == "rejected":
+            rejected_total += 1
+        elif finding_status in {"open", "confirmed"}:
+            active_unverified += 1
+        module_item = by_module.setdefault(module, {"plans": 0, "verified": 0, "rejected": 0, "linked_findings_resolved": 0})
+        module_item["plans"] += 1
+        if plan_status == "verified":
+            module_item["verified"] += 1
+            if finding_status == "resolved":
+                module_item["linked_findings_resolved"] += 1
+        if plan_status == "rejected":
+            module_item["rejected"] += 1
+        target_item = by_target.setdefault(target_id, {"target_id": target_id, "target_name": target_name, "plans": 0, "verified": 0, "rejected": 0, "linked_findings_resolved": 0})
+        target_item["plans"] += 1
+        if plan_status == "verified":
+            target_item["verified"] += 1
+            if finding_status == "resolved":
+                target_item["linked_findings_resolved"] += 1
+        if plan_status == "rejected":
+            target_item["rejected"] += 1
+        items.append({
+            "remediation_id": plan_id, "finding_id": finding_id,
+            "finding_title": title, "severity": severity, "module": module,
+            "target_id": target_id, "target_name": target_name,
+            "remediation_status": plan_status, "finding_status": finding_status,
+            "assigned_to_user_id": assignee,
+            "created_at": created_at.isoformat() if created_at else None,
+            "updated_at": updated_at.isoformat() if updated_at else None,
+            "due_date": due_date.isoformat() if due_date else None,
+        })
+    return {
+        "plans_total": len(rows),
+        "by_status": by_plan_status,
+        "verified_total": verified_total,
+        "verified_with_resolved_finding": verified_and_resolved,
+        "verified_with_active_finding": verified_but_active,
+        "rejected_total": rejected_total,
+        "active_findings_without_verified_remediation": active_unverified,
+        "verified_and_resolved_share_percent": round(verified_and_resolved / verified_total * 100, 2) if verified_total else None,
+        "by_module": by_module,
+        "by_target": list(by_target.values()),
+        "items": items[:100],
+        "limitations": "This is a workflow correlation, not proof of remediation effectiveness. It compares the current remediation-plan disposition with the linked finding's current status; it does not establish causality, code-level fix validation, or whether a finding was resolved before or after verification. Verified is a human review disposition. Results include at most 100 detail rows, while aggregate counts cover all workspace plans.",
+    }
+
+
+@app.get("/api/v2/analytics/executive-report")
+def analytics_executive_report_v2(
+    format: str = Query(default="pdf", pattern="^(pdf|json)$"),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Generate a workspace-level executive summary from recorded analytics."""
+    overview = analytics_overview_v2(context=context, db=db)
+    remediation = analytics_remediation_effectiveness_v2(context=context, db=db)
+    lifecycle = analytics_lifecycle_v2(context=context, db=db)
+    posture = analytics_posture_v2(context=context, db=db)
+    report = {
+        "report_title": "SQLGuard AI Executive Security Summary",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "workspace_id": context["workspace_id"],
+        "overview": overview,
+        "remediation_effectiveness": remediation,
+        "lifecycle": lifecycle,
+        "target_posture": posture,
+        "scope_note": "This report summarises stored passive/source-review records and human workflow dispositions. It is not an active penetration test, exploit validation, compliance attestation, or proof that targets are secure.",
+    }
+    if format == "json":
+        return report
+    from xml.sax.saxutils import escape
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=16*mm, leftMargin=16*mm, topMargin=16*mm, bottomMargin=16*mm, title="SQLGuard AI Executive Security Summary")
+    styles = getSampleStyleSheet()
+    story = [Paragraph("SQLGuard AI — Executive Security Summary", styles["Title"]), Paragraph("Generated: " + escape(report["generated_at"]), styles["Normal"]), Spacer(1, 8)]
+    findings = overview.get("findings", {})
+    rows = [
+        ["Metric", "Recorded value"],
+        ["Targets", str(overview.get("workspace", {}).get("targets", 0))],
+        ["Assessments", str(overview.get("workspace", {}).get("assessments_total", 0))],
+        ["Findings", str(findings.get("total", 0))],
+        ["Active findings", str(findings.get("active_total", 0))],
+        ["Verified remediation plans", str(remediation.get("verified_total", 0))],
+        ["Verified plans linked to resolved findings", str(remediation.get("verified_with_resolved_finding", 0))],
+        ["Verified plans linked to active findings", str(remediation.get("verified_with_active_finding", 0))],
+        ["Findings reopened after resolution", str(lifecycle.get("reopened_after_resolution", 0))],
+        ["Targets with active findings", str(posture.get("targets_with_active_findings", 0))],
+    ]
+    table = Table(rows, colWidths=[105*mm, 60*mm], repeatRows=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#243247")),
+        ("TEXTCOLOR", (0,0), (-1,0), colors.white),
+        ("GRID", (0,0), (-1,-1), 0.35, colors.HexColor("#cbd5e1")),
+        ("FONTNAME", (0,0), (-1,0), "Helvetica-Bold"),
+        ("PADDING", (0,0), (-1,-1), 6),
+        ("VALIGN", (0,0), (-1,-1), "TOP"),
+    ]))
+    story.extend([Paragraph("Executive metrics", styles["Heading2"]), table, Spacer(1, 10)])
+    story.append(Paragraph("Severity distribution", styles["Heading2"]))
+    story.append(Paragraph(escape(str(findings.get("by_severity", {}))), styles["BodyText"]))
+    story.append(Paragraph("Remediation workflow status", styles["Heading2"]))
+    story.append(Paragraph(escape(str(remediation.get("by_status", {}))), styles["BodyText"]))
+    story.append(Paragraph("Interpretation and limitations", styles["Heading2"]))
+    story.append(Paragraph(escape(report["scope_note"]), styles["BodyText"]))
+    story.append(Paragraph(escape(remediation["limitations"]), styles["BodyText"]))
+    story.append(Paragraph(escape(lifecycle["limitations"]), styles["BodyText"]))
+    story.append(Paragraph(escape(posture["limitations"]), styles["BodyText"]))
+    doc.build(story)
+    from fastapi.responses import Response
+    return Response(content=buffer.getvalue(), media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=sqlguard-executive-security-summary.pdf"})
+
+
 @app.get("/api/v2/analytics/lifecycle")
 def analytics_lifecycle_v2(
     context: dict[str, Any] = Depends(authenticated_context),
