@@ -1566,6 +1566,118 @@ def analytics_trends_v2(
     }
 
 
+@app.get("/api/v2/analytics/governance")
+def analytics_governance_v2(
+    limit: int = Query(default=100, ge=1, le=500),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Prioritise current active findings using transparent severity and workflow signals."""
+    workspace_id = context["workspace_id"]
+    today = datetime.now(timezone.utc).date()
+    rows = db.execute(
+        select(
+            Finding.id, Finding.title, Finding.severity, Finding.confidence,
+            Finding.status, Finding.module, Finding.created_at,
+            Target.id, Target.name, Target.environment,
+            FindingRemediation.id, FindingRemediation.status,
+            FindingRemediation.assigned_to_user_id, FindingRemediation.due_date,
+        )
+        .join(Target, Target.id == Finding.target_id)
+        .outerjoin(FindingRemediation, FindingRemediation.finding_id == Finding.id)
+        .where(
+            Finding.workspace_id == workspace_id,
+            Finding.status.in_(("open", "confirmed")),
+        )
+        .order_by(Finding.created_at.asc(), Finding.id.asc())
+    ).all()
+    severity_points = {"critical": 100, "high": 70, "medium": 40, "low": 20, "info": 5}
+    confidence_factor = {"high": 1.0, "medium": 0.75, "low": 0.5}
+    items = []
+    summary = {
+        "critical_active": 0, "high_active": 0, "overdue_active": 0,
+        "critical_overdue": 0, "high_overdue": 0, "unassigned_active": 0,
+        "without_active_remediation": 0, "due_within_7_days": 0,
+        "production_active": 0,
+    }
+    for row in rows:
+        (
+            finding_id, title, severity, confidence, finding_status, module,
+            created_at, target_id, target_name, environment, remediation_id,
+            remediation_status, assignee_id, due_date,
+        ) = row
+        if severity in {"critical", "high"}:
+            summary[f"{severity}_active"] += 1
+        active_plan = remediation_id is not None and remediation_status in {"planned", "in_progress", "submitted"}
+        overdue = bool(active_plan and due_date and due_date < today)
+        due_soon = bool(active_plan and due_date and today <= due_date <= today + timedelta(days=7))
+        no_active_plan = not active_plan
+        unassigned = bool(active_plan and assignee_id is None)
+        production = (environment or "").lower() == "production"
+        if overdue:
+            summary["overdue_active"] += 1
+            if severity in {"critical", "high"}:
+                summary[f"{severity}_overdue"] += 1
+        if unassigned:
+            summary["unassigned_active"] += 1
+        if no_active_plan:
+            summary["without_active_remediation"] += 1
+        if due_soon:
+            summary["due_within_7_days"] += 1
+        if production:
+            summary["production_active"] += 1
+        score = round(
+            severity_points.get(severity, 5)
+            * confidence_factor.get(confidence, 0.5)
+            + (35 if overdue else 0)
+            + (15 if no_active_plan else 0)
+            + (8 if unassigned else 0)
+            + (20 if production else 0)
+            + (8 if due_soon else 0)
+        , 2)
+        if severity == "critical" and (overdue or production):
+            tier = "urgent"
+        elif severity == "critical" or (severity == "high" and overdue):
+            tier = "high"
+        elif severity == "high" or overdue:
+            tier = "elevated"
+        else:
+            tier = "standard"
+        items.append({
+            "finding_id": finding_id, "title": title, "severity": severity,
+            "confidence": confidence, "finding_status": finding_status,
+            "module": module, "target_id": target_id, "target_name": target_name,
+            "environment": environment, "remediation_status": remediation_status,
+            "assigned_to_user_id": assignee_id,
+            "due_date": due_date.isoformat() if due_date else None,
+            "overdue": overdue, "due_within_7_days": due_soon,
+            "without_active_remediation": no_active_plan, "unassigned": unassigned,
+            "priority_score": score, "escalation_tier": tier,
+        })
+    items.sort(key=lambda item: (-item["priority_score"], item["target_name"].lower(), item["title"].lower()))
+    return {
+        "active_findings_total": len(items),
+        "summary": summary,
+        "priority_queue": items[:limit],
+        "priority_model": {
+            "severity_points": severity_points,
+            "confidence_factor": confidence_factor,
+            "additional_points": {
+                "overdue": 35, "no_active_remediation": 15,
+                "unassigned": 8, "production_environment": 20,
+                "due_within_7_days": 8,
+            },
+            "escalation_tiers": {
+                "urgent": "Critical finding with overdue remediation or production environment.",
+                "high": "Critical finding, or high finding with overdue remediation.",
+                "elevated": "High finding or any overdue active finding.",
+                "standard": "Other active findings.",
+            },
+        },
+        "limitations": "Priority scores are transparent workflow heuristics, not CVSS, exploitability, business impact, or compliance ratings. They do not prove vulnerability or remediation effectiveness. Only recorded open/confirmed findings are included. The endpoint does not send notifications or automatically change finding status.",
+    }
+
+
 @app.get("/api/v2/analytics/team-workload")
 def analytics_team_workload_v2(
     context: dict[str, Any] = Depends(authenticated_context),
