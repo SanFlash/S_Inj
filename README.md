@@ -26,7 +26,7 @@ pip install -r requirements.txt
 uvicorn api.index:app --reload
 ```
 
-Open `/` for the SQLGuard dashboard and `/docs` for the API schema. The dashboard supports scoped target registration and records passive assessment requests; the scanner worker is not connected yet.
+Open `/` for the SQLGuard dashboard and `/docs` for the API schema. The dashboard supports scoped target registration and records passive assessment requests. The API also exposes `/api/reviews/source` for bounded, passive source-pattern triage; no submitted source is executed, and the scanner worker is not connected yet.
 
 ## Tests
 
@@ -37,7 +37,7 @@ pip install -r requirements.txt
 pytest -q
 ```
 
-GitHub Actions runs the same test suite on pushes and pull requests to `main`. The tests cover API health, dashboard delivery, exact hostname scope enforcement, hostname normalisation, credential rejection, excluded-path validation, passive assessment request behaviour, unknown target rejection, and secret redaction.
+GitHub Actions runs the same test suite on pushes and pull requests to `main`. The tests cover API health, dashboard delivery, exact hostname scope enforcement, hostname normalisation, credential rejection, excluded-path validation, passive assessment request behaviour, unknown target rejection, secret redaction, and passive source-review detection/size limits.
 
 ## Vercel
 
