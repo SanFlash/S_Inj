@@ -18,7 +18,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
 from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
@@ -303,6 +303,7 @@ class EvidenceIn(BaseModel):
 
 class FindingStatusIn(BaseModel):
     status: str = Field(pattern="^(open|confirmed|false_positive|resolved)$")
+    note: str | None = Field(default=None, max_length=1000)
 
 
 class AssessmentIn(BaseModel):
@@ -998,6 +999,16 @@ def create_source_review_v2(
                 remediation=item["remediation"],
                 status="open",
             ))
+            db.add(FindingEvent(
+                id=str(uuid.uuid4()),
+                workspace_id=context["workspace_id"],
+                finding_id=item["id"],
+                actor_user_id=context["user"].id,
+                event_type="created",
+                previous_status=None,
+                new_status="open",
+                note="Finding created by passive source review.",
+            ))
     record_audit(db, context, "source_review_completed", "target", target.id, {"filename": payload.filename, "findings_count": len(results)})
     db.commit()
     return {
@@ -1051,12 +1062,53 @@ def update_finding_status_v2(
     if not finding:
         raise HTTPException(404, "Finding not found")
     previous = finding.status
-    finding.status = payload.status
-    finding.updated_at = datetime.now(timezone.utc)
-    record_audit(db, context, "finding_status_changed:" + previous + "_to_" + payload.status, "finding", finding.id)
-    db.commit()
-    db.refresh(finding)
+    if previous != payload.status:
+        finding.status = payload.status
+        finding.updated_at = datetime.now(timezone.utc)
+        db.add(FindingEvent(
+            id=str(uuid.uuid4()),
+            workspace_id=context["workspace_id"],
+            finding_id=finding.id,
+            actor_user_id=context["user"].id,
+            event_type="status_changed",
+            previous_status=previous,
+            new_status=payload.status,
+            note=payload.note.strip() if payload.note and payload.note.strip() else None,
+        ))
+        record_audit(db, context, "finding_status_changed:" + previous + "_to_" + payload.status, "finding", finding.id)
+        db.commit()
+        db.refresh(finding)
     return finding_to_dict(finding)
+
+
+@app.get("/api/v2/findings/{finding_id}/history")
+def finding_history_v2(
+    finding_id: str,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Return append-only lifecycle events for one finding in the active workspace."""
+    finding = db.scalar(select(Finding).where(
+        Finding.id == finding_id,
+        Finding.workspace_id == context["workspace_id"],
+    ))
+    if finding is None:
+        raise HTTPException(404, "Finding not found")
+    events = db.scalars(
+        select(FindingEvent).where(
+            FindingEvent.finding_id == finding_id,
+            FindingEvent.workspace_id == context["workspace_id"],
+        ).order_by(FindingEvent.created_at.asc(), FindingEvent.id.asc())
+    ).all()
+    return {"finding_id": finding_id, "items": [{
+        "id": event.id,
+        "event_type": event.event_type,
+        "previous_status": event.previous_status,
+        "new_status": event.new_status,
+        "note": event.note,
+        "actor_user_id": event.actor_user_id,
+        "created_at": event.created_at.isoformat() if event.created_at else None,
+    } for event in events], "total": len(events)}
 
 
 @app.get("/api/v2/analytics/overview")
