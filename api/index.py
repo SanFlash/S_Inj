@@ -8,13 +8,16 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
 
-from api.database import get_engine
+from api.database import AppUser, Workspace, WorkspaceMember, get_db, get_engine
+from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 APP_VERSION = "0.1.0"
@@ -78,6 +81,56 @@ def normalize_hostname(value: str) -> str:
     if any(not label or len(label) > 63 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label) for label in labels):
         raise ValueError("Invalid hostname format")
     return host
+
+
+class RegisterIn(BaseModel):
+    email: str = Field(min_length=5, max_length=320)
+    password: str = Field(min_length=12, max_length=1024)
+    display_name: str = Field(min_length=2, max_length=120)
+    workspace_name: str = Field(min_length=2, max_length=120)
+
+    @field_validator("email")
+    @classmethod
+    def normalise_email(cls, value: str) -> str:
+        email = value.strip().lower()
+        if not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+", email):
+            raise ValueError("Enter a valid email address")
+        return email
+
+
+class LoginIn(BaseModel):
+    email: str = Field(min_length=5, max_length=320)
+    password: str = Field(min_length=1, max_length=1024)
+
+    @field_validator("email")
+    @classmethod
+    def normalise_email(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+bearer = HTTPBearer(auto_error=False)
+
+
+def authenticated_context(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(401, "Bearer access token required", headers={"WWW-Authenticate": "Bearer"})
+    try:
+        claims = decode_access_token(credentials.credentials)
+        user_id = str(uuid.UUID(claims["sub"]))
+        workspace_id = str(uuid.UUID(claims["workspace_id"]))
+    except Exception:
+        raise HTTPException(401, "Invalid or expired access token", headers={"WWW-Authenticate": "Bearer"})
+    member = db.scalar(select(WorkspaceMember).where(
+        WorkspaceMember.user_id == user_id,
+        WorkspaceMember.workspace_id == workspace_id,
+    ))
+    user = db.get(AppUser, user_id)
+    if not user or not user.is_active or not member:
+        raise HTTPException(401, "Account or workspace membership is no longer active")
+    return {"user": user, "workspace_id": workspace_id, "role": member.role}
 
 
 class TargetIn(BaseModel):
