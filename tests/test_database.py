@@ -23,10 +23,10 @@ def test_workspace_membership_schema_round_trip():
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     with factory() as db:
-        user = AppUser(id="user-1", email="owner@example.test", password_hash="argon2id-placeholder", display_name="Workspace Owner")
+        user = AppUser(id="11111111-1111-4111-8111-111111111111", email="owner@example.test", password_hash="argon2id-placeholder", display_name="Workspace Owner")
         db.add(user)
         db.flush()
-        workspace = Workspace(id="workspace-1", name="QA Workspace", created_by=user.id)
+        workspace = Workspace(id="22222222-2222-4222-8222-222222222222", name="QA Workspace", created_by=user.id)
         db.add(workspace)
         db.flush()
         member = WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="owner")
