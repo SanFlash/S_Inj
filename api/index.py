@@ -1394,6 +1394,63 @@ def remediation_analytics_v2(
     }
 
 
+@app.get("/api/v2/analytics/trends")
+def analytics_trends_v2(
+    days: int = Query(default=30, ge=7, le=180),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Weekly creation trends for assessments/findings; status counts are current snapshots."""
+    today = datetime.now(timezone.utc).date()
+    start_date = today - timedelta(days=days - 1)
+    bucket_count = ((days - 1) // 7) + 1
+    buckets = []
+    for index in range(bucket_count):
+        bucket_start = start_date + timedelta(days=index * 7)
+        bucket_end = min(bucket_start + timedelta(days=6), today)
+        buckets.append({
+            "start_date": bucket_start.isoformat(),
+            "end_date": bucket_end.isoformat(),
+            "assessments_created": 0,
+            "findings_created": 0,
+        })
+
+    assessments = db.scalars(select(Assessment).where(
+        Assessment.workspace_id == context["workspace_id"],
+        Assessment.created_at >= datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc),
+    )).all()
+    current_status = {key: 0 for key in ("queued", "running", "completed", "failed", "cancelled")}
+    for item in assessments:
+        current_status[item.status] = current_status.get(item.status, 0) + 1
+        created = item.created_at.date() if item.created_at else None
+        if created and created >= start_date:
+            index = min((created - start_date).days // 7, bucket_count - 1)
+            buckets[index]["assessments_created"] += 1
+
+    findings = db.scalars(select(Finding).where(
+        Finding.workspace_id == context["workspace_id"],
+        Finding.created_at >= datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc),
+    )).all()
+    for item in findings:
+        created = item.created_at.date() if item.created_at else None
+        if created and created >= start_date:
+            index = min((created - start_date).days // 7, bucket_count - 1)
+            buckets[index]["findings_created"] += 1
+
+    return {
+        "window_days": days,
+        "start_date": start_date.isoformat(),
+        "end_date": today.isoformat(),
+        "weekly": buckets,
+        "assessments_current_status": current_status,
+        "totals": {
+            "assessments_created": len(assessments),
+            "findings_created": len(findings),
+        },
+        "limitations": "Buckets represent record creation dates. Assessment status counts are current snapshots, not historical status-at-week-end. Findings are counted by finding creation date.",
+    }
+
+
 @app.get("/api/v2/audit")
 def audit_log_v2(
     action: str | None = Query(default=None, max_length=120),
