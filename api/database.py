@@ -7,7 +7,7 @@ from functools import lru_cache
 
 from fastapi import HTTPException
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, JSON, String, Text, UniqueConstraint, Uuid, create_engine, func
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, JSON, String, Text, UniqueConstraint, Uuid, create_engine, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 
 
@@ -127,6 +127,25 @@ class FindingEvent(Base):
         CheckConstraint("new_status IN ('open','confirmed','false_positive','resolved')", name="ck_finding_event_new_status"),
         CheckConstraint("previous_status IS NULL OR previous_status IN ('open','confirmed','false_positive','resolved')", name="ck_finding_event_previous_status"),
         Index("ix_finding_events_workspace_finding_created", "workspace_id", "finding_id", "created_at"),
+    )
+
+
+class FindingRemediation(Base):
+    """Current remediation plan for one finding; verification is an explicit human action."""
+    __tablename__ = "finding_remediations"
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    finding_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("findings.id", ondelete="CASCADE"), nullable=False, unique=True)
+    assigned_to_user_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True)
+    due_date: Mapped[object | None] = mapped_column(Date(), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="planned")
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by_user_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="RESTRICT"), nullable=False)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    __table_args__ = (
+        CheckConstraint("status IN ('planned','in_progress','submitted','verified','rejected')", name="ck_finding_remediation_status"),
+        Index("ix_finding_remediations_workspace_status_due", "workspace_id", "status", "due_date"),
     )
 
 
