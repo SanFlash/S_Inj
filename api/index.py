@@ -1046,7 +1046,7 @@ def assessment_report_v2(
             "It does not imply active probing, exploit verification, complete application coverage, "
             "or proof that unreported vulnerabilities are absent. Evidence redaction is pattern-based "
             "and is not guaranteed to remove every secret or personal data item.",
-            styles["SGSmall",
+            styles["SGSmall"],
         ]))
         def add_page_number(canvas, doc):
             canvas.saveState()
