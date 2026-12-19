@@ -82,3 +82,14 @@ This release does not send email invitations to people who have not registered. 
 After configuring `DATABASE_URL` and `SESSION_SECRET`, apply migrations using `python -m alembic upgrade head`. Register a user with `POST /api/auth/register`, then pass the returned bearer token to the `/api/v2` endpoints. API v2 persists targets, assessment intents, source-review findings and audit events in PostgreSQL and scopes every query to the authenticated workspace. See [database/README.md](database/README.md) for role permissions and migration details.
 
 The legacy unversioned routes remain for local demo compatibility only. Disable them or place the app behind an explicit production route policy before public deployment.
+
+
+### Assessment lifecycle controls
+
+The authenticated workspace API now supports listing and viewing persisted assessment requests:
+
+- `GET /api/v2/assessments` supports target/status filters and bounded pagination.
+- `GET /api/v2/assessments/{assessment_id}` returns a workspace-scoped assessment.
+- `POST /api/v2/assessments/{assessment_id}/cancel` cancels a request only while it remains queued.
+- Cancellation is recorded in the workspace audit log.
+- Requests cannot be marked running or completed by these endpoints. No scanner worker is connected, and no network probes are sent.
