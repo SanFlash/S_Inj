@@ -12,11 +12,11 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import AppUser, Assessment, AuditEvent, Finding, Target, Workspace, WorkspaceMember, get_db, get_engine
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
@@ -367,6 +367,269 @@ def list_workspaces(context: dict[str, Any] = Depends(authenticated_context), db
         .order_by(Workspace.created_at)
     ).all()
     return [{"id": workspace.id, "name": workspace.name, "role": role} for workspace, role in rows]
+
+
+
+def require_role(context: dict[str, Any], *roles: str) -> None:
+    if context["role"] not in roles:
+        raise HTTPException(403, "Your workspace role does not permit this operation")
+
+
+def record_audit(
+    db: Session,
+    context: dict[str, Any],
+    action: str,
+    resource_type: str | None = None,
+    resource_id: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    db.add(AuditEvent(
+        id=str(uuid.uuid4()),
+        workspace_id=context["workspace_id"],
+        actor_user_id=context["user"].id,
+        action=action,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        metadata_redacted=metadata or {},
+    ))
+
+
+def target_to_dict(target: Target) -> dict[str, Any]:
+    return {
+        "id": target.id,
+        "name": target.name,
+        "url": target.base_url,
+        "environment": target.environment,
+        "authorisation_reference": target.authorisation_reference,
+        "scope_hosts": target.scope_hosts,
+        "excluded_paths": target.excluded_paths,
+        "created_at": target.created_at.isoformat() if target.created_at else None,
+    }
+
+
+def finding_to_dict(finding: Finding) -> dict[str, Any]:
+    return {
+        "id": finding.id,
+        "target_id": finding.target_id,
+        "rule_id": finding.rule_id,
+        "title": finding.title,
+        "severity": finding.severity,
+        "confidence": finding.confidence,
+        "category": finding.category,
+        "cwe": finding.cwe,
+        "module": finding.module,
+        "filename": finding.filename,
+        "line": finding.line,
+        "evidence": finding.evidence,
+        "remediation": finding.remediation,
+        "status": finding.status,
+        "created_at": finding.created_at.isoformat() if finding.created_at else None,
+        "updated_at": finding.updated_at.isoformat() if finding.updated_at else None,
+    }
+
+
+@app.post("/api/v2/targets", status_code=201)
+def create_target_v2(
+    payload: TargetIn,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    require_role(context, "owner", "admin")
+    hostname = normalize_hostname(urlparse(str(payload.url)).hostname or "")
+    if hostname not in payload.scope_hosts:
+        raise HTTPException(422, "Target URL hostname must be explicitly included in scope_hosts")
+    target = Target(
+        id=str(uuid.uuid4()),
+        workspace_id=context["workspace_id"],
+        name=payload.name.strip(),
+        base_url=str(payload.url),
+        hostname=hostname,
+        environment=payload.environment,
+        authorisation_reference=payload.authorisation_reference.strip(),
+        scope_hosts=payload.scope_hosts,
+        excluded_paths=payload.excluded_paths,
+        created_by=context["user"].id,
+    )
+    db.add(target)
+    record_audit(db, context, "target_registered", "target", target.id)
+    try:
+        db.commit()
+        db.refresh(target)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "A target with this name and hostname already exists in this workspace")
+    return target_to_dict(target)
+
+
+@app.get("/api/v2/targets")
+def list_targets_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    rows = db.scalars(
+        select(Target).where(Target.workspace_id == context["workspace_id"]).order_by(Target.created_at.desc())
+    ).all()
+    return [target_to_dict(item) for item in rows]
+
+
+@app.post("/api/v2/assessments", status_code=202)
+def create_assessment_v2(
+    payload: AssessmentIn,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    require_role(context, "owner", "admin", "analyst")
+    target = db.scalar(select(Target).where(
+        Target.id == payload.target_id,
+        Target.workspace_id == context["workspace_id"],
+    ))
+    if not target:
+        raise HTTPException(404, "Target not found in this workspace")
+    if target.environment == "production" and payload.mode != "passive":
+        raise HTTPException(403, "Only passive assessments are permitted for production targets")
+    assessment = Assessment(
+        id=str(uuid.uuid4()),
+        workspace_id=context["workspace_id"],
+        target_id=target.id,
+        requested_by=context["user"].id,
+        mode=payload.mode,
+        module=payload.module,
+        status="queued",
+    )
+    db.add(assessment)
+    record_audit(db, context, "assessment_requested", "assessment", assessment.id, {"mode": payload.mode, "module": payload.module})
+    db.commit()
+    return {
+        "id": assessment.id,
+        "target_id": target.id,
+        "mode": assessment.mode,
+        "module": assessment.module,
+        "status": assessment.status,
+        "message": "Assessment intent persisted. Scanner worker integration is not enabled.",
+    }
+
+
+@app.post("/api/v2/reviews/source", status_code=201)
+def create_source_review_v2(
+    payload: SourceReviewIn,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    require_role(context, "owner", "admin", "analyst")
+    target = db.scalar(select(Target).where(
+        Target.id == payload.target_id,
+        Target.workspace_id == context["workspace_id"],
+    ))
+    if not target:
+        raise HTTPException(404, "Target not found in this workspace")
+    results = review_source(payload.source, payload.filename, payload.module)
+    if results:
+        assessment = Assessment(
+            id=str(uuid.uuid4()),
+            workspace_id=context["workspace_id"],
+            target_id=target.id,
+            requested_by=context["user"].id,
+            mode="source_review",
+            module=payload.module,
+            status="completed",
+        )
+        db.add(assessment)
+        db.flush()
+        for item in results:
+            db.add(Finding(
+                id=item["id"],
+                workspace_id=context["workspace_id"],
+                assessment_id=assessment.id,
+                target_id=target.id,
+                rule_id=item["rule_id"],
+                title=item["title"],
+                severity=item["severity"],
+                confidence=item["confidence"],
+                category=item["category"],
+                cwe=item["cwe"],
+                module=item["module"],
+                filename=item["filename"],
+                line=item["line"],
+                evidence=item["evidence"],
+                remediation=item["remediation"],
+                status="open",
+            ))
+    record_audit(db, context, "source_review_completed", "target", target.id, {"filename": payload.filename, "findings_count": len(results)})
+    db.commit()
+    return {
+        "target_id": target.id,
+        "filename": payload.filename,
+        "module": payload.module,
+        "status": "completed",
+        "findings_count": len(results),
+        "findings": results,
+        "message": "Passive source-pattern review completed. Source was treated as text and never executed.",
+    }
+
+
+@app.get("/api/v2/findings")
+def list_findings_v2(
+    target_id: str | None = None,
+    severity: str | None = Query(default=None, pattern="^(critical|high|medium|low|info)$"),
+    status: str | None = Query(default=None, pattern="^(open|confirmed|false_positive|resolved)$"),
+    module: str | None = Query(default=None, pattern="^(general|sportsbook|casino|player_management|wallet|payments|bonus_engine|backoffice|api)$"),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    filters = [Finding.workspace_id == context["workspace_id"]]
+    if target_id:
+        filters.append(Finding.target_id == target_id)
+    if severity:
+        filters.append(Finding.severity == severity)
+    if status:
+        filters.append(Finding.status == status)
+    if module:
+        filters.append(Finding.module == module)
+    total = db.scalar(select(func.count()).select_from(Finding).where(*filters)) or 0
+    rows = db.scalars(select(Finding).where(*filters).order_by(Finding.created_at.desc()).limit(limit).offset(offset)).all()
+    return {"items": [finding_to_dict(item) for item in rows], "total": total, "limit": limit, "offset": offset}
+
+
+@app.patch("/api/v2/findings/{finding_id}")
+def update_finding_status_v2(
+    finding_id: str,
+    payload: FindingStatusIn,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    require_role(context, "owner", "admin", "analyst")
+    finding = db.scalar(select(Finding).where(
+        Finding.id == finding_id,
+        Finding.workspace_id == context["workspace_id"],
+    ))
+    if not finding:
+        raise HTTPException(404, "Finding not found")
+    previous = finding.status
+    finding.status = payload.status
+    finding.updated_at = datetime.now(timezone.utc)
+    record_audit(db, context, "finding_status_changed:" + previous + "_to_" + payload.status, "finding", finding.id)
+    db.commit()
+    db.refresh(finding)
+    return finding_to_dict(finding)
+
+
+@app.get("/api/v2/audit")
+def audit_log_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    rows = db.scalars(
+        select(AuditEvent).where(AuditEvent.workspace_id == context["workspace_id"]).order_by(AuditEvent.created_at.desc()).limit(100)
+    ).all()
+    return [{
+        "id": item.id,
+        "action": item.action,
+        "resource_type": item.resource_type,
+        "resource_id": item.resource_id,
+        "created_at": item.created_at.isoformat() if item.created_at else None,
+    } for item in rows]
 
 
 @app.get("/api/health")
