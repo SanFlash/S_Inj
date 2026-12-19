@@ -11,6 +11,10 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from api.database import get_engine
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 APP_VERSION = "0.1.0"
@@ -240,6 +244,19 @@ el('refresh').addEventListener('click',refresh);refresh();
 @app.get("/api/health")
 def health():
     return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
+
+@app.get("/api/health/database")
+def database_health():
+    engine = get_engine()
+    if engine is None:
+        return {"status": "not_configured", "configured": False}
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return {"status": "ok", "configured": True}
+    except SQLAlchemyError:
+        return {"status": "unavailable", "configured": True}
+
 
 @app.post("/api/targets", status_code=201)
 def create_target(payload: TargetIn):
