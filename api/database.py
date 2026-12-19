@@ -1,16 +1,11 @@
-"""Database foundation for SQLGuard AI.
-
-The application intentionally does not create production tables at startup.
-Apply versioned migrations with a privileged migration role, then use the
-least-privilege DATABASE_URL at runtime.
-"""
+"""Database foundation for SQLGuard AI."""
 from __future__ import annotations
 
 import os
 from collections.abc import Generator
 from functools import lru_cache
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint, create_engine, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, Uuid, create_engine, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 
 
@@ -20,7 +15,7 @@ class Base(DeclarativeBase):
 
 class AppUser(Base):
     __tablename__ = "app_users"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -30,23 +25,25 @@ class AppUser(Base):
 
 class Workspace(Base):
     __tablename__ = "workspaces"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
-    created_by: Mapped[str] = mapped_column(ForeignKey("app_users.id", ondelete="RESTRICT"), nullable=False)
+    created_by: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="RESTRICT"), nullable=False)
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class WorkspaceMember(Base):
     __tablename__ = "workspace_members"
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True)
-    user_id: Mapped[str] = mapped_column(ForeignKey("app_users.id", ondelete="CASCADE"), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("app_users.id", ondelete="CASCADE"), primary_key=True)
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    __table_args__ = (UniqueConstraint("workspace_id", "user_id", name="uq_workspace_member"),)
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "user_id", name="uq_workspace_member"),
+        CheckConstraint("role IN ('owner','admin','analyst','viewer')", name="ck_workspace_member_role"),
+    )
 
 
 def normalise_database_url(url: str) -> str:
-    """Normalise provider-style PostgreSQL URLs for the psycopg 3 driver."""
     if url.startswith("postgres://"):
         return "postgresql+psycopg://" + url[len("postgres://"):]
     if url.startswith("postgresql://"):
@@ -66,16 +63,12 @@ def build_engine(url: str, *, echo: bool = False):
 @lru_cache(maxsize=1)
 def get_engine():
     url = os.getenv("DATABASE_URL", "").strip()
-    if not url:
-        return None
-    return build_engine(url)
+    return build_engine(url) if url else None
 
 
 def get_session_factory():
     engine = get_engine()
-    if engine is None:
-        return None
-    return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+    return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False) if engine else None
 
 
 def get_db() -> Generator[Session, None, None]:
