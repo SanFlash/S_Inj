@@ -323,3 +323,76 @@ def test_remediation_effectiveness_is_workspace_scoped_and_requires_authenticati
     assert other.status_code == 200
     assert other.json()["plans_total"] == 0
     assert client.get("/api/v2/analytics/remediation-effectiveness").status_code == 401
+
+
+def test_team_workload_analytics_counts_assigned_unassigned_and_overdue(authenticated_db_client):
+    from datetime import date, timedelta
+
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "team-workload-owner@example.test")
+    member = client.get("/api/v2/members", headers=headers)
+    assert member.status_code == 200
+    owner_id = member.json()[0]["user_id"]
+    ids = []
+    for index in range(2):
+        target = client.post("/api/v2/targets", headers=headers, json={
+            "name": f"Team Workload Target {index}",
+            "url": f"https://team-workload-{index}.example.test",
+            "environment": "qa", "authorisation_reference": f"AUTH-TEAM-{index}",
+            "scope_hosts": [f"team-workload-{index}.example.test"], "excluded_paths": [],
+        })
+        review = client.post("/api/v2/reviews/source", headers=headers, json={
+            "target_id": target.json()["id"], "module": "sportsbook",
+            "filename": "bets.py",
+            "source": 'cursor.execute(f"SELECT * FROM bets WHERE id={bet_id}")',
+        })
+        ids.append(review.json()["findings"][0]["id"])
+    assigned = client.put("/api/v2/findings/" + ids[0] + "/remediation", headers=headers, json={
+        "assigned_to_user_id": owner_id, "status": "in_progress",
+        "due_date": (date.today() - timedelta(days=1)).isoformat(),
+    })
+    unassigned = client.put("/api/v2/findings/" + ids[1] + "/remediation", headers=headers, json={
+        "status": "planned", "due_date": (date.today() + timedelta(days=3)).isoformat(),
+    })
+    assert assigned.status_code == 200
+    assert unassigned.status_code == 200
+
+    response = client.get("/api/v2/analytics/team-workload", headers=headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["members_total"] == 1
+    assert body["plans_total"] == 2
+    assert body["assigned_total"] == 1
+    assert body["unassigned_total"] == 1
+    assert body["active_total"] == 2
+    assert body["overdue_total"] == 1
+    assert body["due_within_7_days_total"] == 1
+    owner = next(item for item in body["people"] if item["user_id"] == owner_id)
+    assert owner["active"] == 1
+    assert owner["overdue"] == 1
+    assert body["limitations"].startswith("Workload counts reflect current")
+
+
+def test_team_workload_analytics_is_workspace_scoped_and_requires_authentication(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "team-workload-a@example.test")
+    headers_b = _analytics_workspace(client, "team-workload-b@example.test")
+    target = client.post("/api/v2/targets", headers=headers_a, json={
+        "name": "Private Team Workload", "url": "https://private-team-workload.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-PRIVATE-TEAM",
+        "scope_hosts": ["private-team-workload.example.test"], "excluded_paths": [],
+    })
+    review = client.post("/api/v2/reviews/source", headers=headers_a, json={
+        "target_id": target.json()["id"], "module": "wallet",
+        "filename": "wallet.py",
+        "source": 'cursor.execute(f"SELECT * FROM wallet WHERE id={wallet_id}")',
+    })
+    client.put("/api/v2/findings/" + review.json()["findings"][0]["id"] + "/remediation",
+               headers=headers_a, json={"status": "planned"})
+    own = client.get("/api/v2/analytics/team-workload", headers=headers_a)
+    other = client.get("/api/v2/analytics/team-workload", headers=headers_b)
+    assert own.status_code == 200
+    assert own.json()["plans_total"] == 1
+    assert other.status_code == 200
+    assert other.json()["plans_total"] == 0
+    assert client.get("/api/v2/analytics/team-workload").status_code == 401
