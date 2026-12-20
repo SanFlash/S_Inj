@@ -2089,7 +2089,10 @@ def analytics_intelligence_v2(
     if len(trajectory) >= 2:
         first = snapshots[0].captured_at
         last = snapshots[-1].captured_at
-        if first.tzinfo is None:\n            first = first.replace(tzinfo=timezone.utc)\n        if last.tzinfo is None:\n            last = last.replace(tzinfo=timezone.utc)\n        elapsed = max((last - first).total_seconds() / 86400, 1 / 24)
+        if first.tzinfo is None:
+            first = first.replace(tzinfo=timezone.utc)
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)\n        elapsed = max((last - first).total_seconds() / 86400, 1 / 24)
         daily_slope = round((trajectory[-1]["risk_points"] - trajectory[0]["risk_points"]) / elapsed, 3)
         projected = round(max(0, trajectory[-1]["risk_points"] + daily_slope * 30), 2)
     findings = db.execute(
