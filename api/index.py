@@ -1655,6 +1655,23 @@ def scheduled_posture_snapshots_v2(
     return {"workspaces_processed": len(captured), "snapshots_created": len(captured), "alerts_evaluated": max(0, len(captured)), "snapshots": captured}
 
 
+@app.get("/api/v2/internal/cron/notification-deliveries")
+def scheduled_notification_delivery_v2(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    """Dispatch a bounded batch of queued notifications using server-side provider secrets."""
+    cron_secret = os.getenv("CRON_SECRET", "")
+    if not cron_secret or credentials is None or not secrets.compare_digest(credentials.credentials, cron_secret):
+        raise HTTPException(status_code=401, detail="Invalid cron authorization")
+    from notifications.dispatcher import dispatch_pending
+    try:
+        return dispatch_pending(db, limit=20)
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Notification delivery batch failed")
+
+
 @app.post("/api/v2/analytics/snapshots", status_code=201)
 def create_posture_snapshot_v2(
     context: dict[str, Any] = Depends(authenticated_context),
