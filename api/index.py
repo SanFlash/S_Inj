@@ -270,9 +270,10 @@ SOURCE_RULES = [
 
 
 def review_source(source: str, filename: str, module: str) -> list[dict[str, Any]]:
-    """Passive pattern review only; never imports, evaluates, or executes submitted source."""
+    """Passive, bounded source-pattern review; submitted source is never imported or executed."""
     findings: list[dict[str, Any]] = []
-    for line_number, line in enumerate(source.splitlines(), start=1):
+    lines = source.splitlines()
+    for line_number, line in enumerate(lines, start=1):
         for rule in SOURCE_RULES:
             if rule["pattern"].search(line):
                 findings.append({
@@ -291,6 +292,68 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
                     "status": "open",
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 })
+
+    # Bounded lexical source-to-sink heuristic: identify a user-controlled value
+    # assigned to a variable and later used in a SQL execution call within 12 lines.
+    taint_source = re.compile(
+        r"\b([A-Za-z_]\w*)\s*=\s*[^\n]*(?:request\.(?:args|form|values|json)|req\.(?:query|body|params)|input\s*\()",
+        re.IGNORECASE,
+    )
+    sql_sink = re.compile(r"\b(?:execute|executemany)\s*\(", re.IGNORECASE)
+    for index, line in enumerate(lines):
+        assignment = taint_source.search(line)
+        if not assignment:
+            continue
+        variable = assignment.group(1)
+        escaped = re.escape(variable)
+        for sink_index in range(index + 1, min(len(lines), index + 13)):
+            sink_line = lines[sink_index]
+            if sql_sink.search(sink_line) and re.search(r"\b" + escaped + r"\b", sink_line):
+                if not any(item["rule_id"] == "SG-SQL-004" and item["line"] == sink_index + 1 for item in findings):
+                    findings.append({
+                        "id": str(uuid.uuid4()),
+                        "rule_id": "SG-SQL-004",
+                        "title": "Potential user-controlled value reaches SQL execution",
+                        "severity": "high",
+                        "confidence": "medium",
+                        "category": "source_to_sink",
+                        "cwe": "CWE-89",
+                        "module": module,
+                        "filename": filename,
+                        "line": sink_index + 1,
+                        "evidence": redact(sink_line.strip())[:500],
+                        "remediation": "Trace the value from its input source and bind it as a query parameter. This lexical heuristic does not prove taint propagation or exploitability.",
+                        "status": "open",
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    })
+                break
+    # Detect multiline execute calls whose statement construction uses concatenation
+    # or .format(); cap the lookahead to avoid unbounded cross-file matches.
+    multiline_concat = re.compile(
+        r"\b(?:execute|executemany)\s*\([\s\S]{0,1200}?(?:\+\s*[A-Za-z_]|\.format\s*\()",
+        re.IGNORECASE,
+    )
+    for match in multiline_concat.finditer(source):
+        line_number = source.count("\n", 0, match.start()) + 1
+        if not any(item["rule_id"] == "SG-SQL-005" and item["line"] == line_number for item in findings):
+            evidence_line = lines[line_number - 1].strip() if line_number <= len(lines) else "Multiline SQL execution expression"
+            findings.append({
+                "id": str(uuid.uuid4()),
+                "rule_id": "SG-SQL-005",
+                "title": "Potential multiline dynamic SQL construction",
+                "severity": "high",
+                "confidence": "low",
+                "category": "unsafe_query_construction",
+                "cwe": "CWE-89",
+                "module": module,
+                "filename": filename,
+                "line": line_number,
+                "evidence": redact(evidence_line)[:500],
+                "remediation": "Review the complete query expression and use driver-bound parameters. This bounded pattern may match benign code and requires human validation.",
+                "status": "open",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+    findings.sort(key=lambda item: (item["line"], item["rule_id"]))
     return findings
 
 
