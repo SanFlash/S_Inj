@@ -1090,19 +1090,18 @@ def create_source_review_v2(
     if not target:
         raise HTTPException(404, "Target not found in this workspace")
     results = review_source(payload.source, payload.filename, payload.module)
-    if results:
-        assessment = Assessment(
-            id=str(uuid.uuid4()),
-            workspace_id=context["workspace_id"],
-            target_id=target.id,
-            requested_by=context["user"].id,
-            mode="source_review",
-            module=payload.module,
-            status="completed",
-        )
-        db.add(assessment)
-        db.flush()
-        for item in results:
+    assessment = Assessment(
+        id=str(uuid.uuid4()),
+        workspace_id=context["workspace_id"],
+        target_id=target.id,
+        requested_by=context["user"].id,
+        mode="source_review",
+        module=payload.module,
+        status="completed",
+    )
+    db.add(assessment)
+    db.flush()
+    for item in results:
             db.add(Finding(
                 id=item["id"],
                 workspace_id=context["workspace_id"],
@@ -1142,6 +1141,72 @@ def create_source_review_v2(
         "findings_count": len(results),
         "findings": results,
         "message": "Passive source-pattern review completed. Source was treated as text and never executed.",
+    }
+
+
+@app.get("/api/v2/analytics/regression")
+def source_review_regression_v2(
+    limit: int = Query(default=100, ge=1, le=500),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Compare the two latest passive source reviews per target and module."""
+    assessments = db.scalars(
+        select(Assessment).where(
+            Assessment.workspace_id == context["workspace_id"],
+            Assessment.mode == "source_review",
+            Assessment.status == "completed",
+        ).order_by(Assessment.created_at.desc(), Assessment.id.desc()).limit(1000)
+    ).all()
+    grouped = {}
+    for assessment in assessments:
+        grouped.setdefault((assessment.target_id, assessment.module), []).append(assessment)
+    comparisons = []
+    for (target_id, module), history in grouped.items():
+        if len(history) < 2:
+            continue
+        latest, previous = history[0], history[1]
+        latest_findings = db.scalars(select(Finding).where(
+            Finding.workspace_id == context["workspace_id"],
+            Finding.assessment_id == latest.id,
+        )).all()
+        previous_findings = db.scalars(select(Finding).where(
+            Finding.workspace_id == context["workspace_id"],
+            Finding.assessment_id == previous.id,
+        )).all()
+        def fingerprint(item):
+            return (item.rule_id, item.filename)
+        latest_keys = {fingerprint(item) for item in latest_findings}
+        previous_keys = {fingerprint(item) for item in previous_findings}
+        introduced = sorted(latest_keys - previous_keys)
+        no_longer_observed = sorted(previous_keys - latest_keys)
+        persisted = sorted(latest_keys & previous_keys)
+        target = db.get(Target, target_id)
+        comparisons.append({
+            "target_id": target_id,
+            "target_name": target.name if target else "Unknown target",
+            "module": module,
+            "latest_assessment_id": latest.id,
+            "latest_assessment_at": latest.created_at.isoformat() if latest.created_at else None,
+            "previous_assessment_id": previous.id,
+            "previous_assessment_at": previous.created_at.isoformat() if previous.created_at else None,
+            "latest_findings_count": len(latest_findings),
+            "previous_findings_count": len(previous_findings),
+            "newly_observed_patterns": [{"rule_id": rule, "filename": filename} for rule, filename in introduced],
+            "patterns_still_observed": [{"rule_id": rule, "filename": filename} for rule, filename in persisted],
+            "patterns_not_observed_in_latest_review": [{"rule_id": rule, "filename": filename} for rule, filename in no_longer_observed],
+            "review_result": "regression_detected" if introduced else "patterns_persist" if persisted else "no_known_patterns_observed",
+        })
+    comparisons.sort(key=lambda item: (
+        item["review_result"] != "regression_detected",
+        item["target_name"].lower(), item["module"],
+    ))
+    return {
+        "comparisons_total": len(comparisons),
+        "regressions_detected": sum(1 for item in comparisons if item["review_result"] == "regression_detected"),
+        "comparisons": comparisons[:limit],
+        "fingerprint_definition": "Exact rule ID plus filename within the same target and module. Line number is intentionally excluded so shifted code lines can still match; this is not semantic code matching.",
+        "limitations": "Compares only the two most recent completed passive source reviews per target/module. A pattern not observed in the latest submitted snippet is not proof that the vulnerability is fixed: the snippet may be incomplete or the code may have moved. This endpoint never changes finding status or remediation verification.",
     }
 
 
