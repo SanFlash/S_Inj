@@ -4,6 +4,10 @@
     {
       "path": "/api/v2/internal/cron/posture-snapshots",
       "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/v2/internal/cron/notification-deliveries",
+      "schedule": "10 3 * * *"
     }
   ]
 }
