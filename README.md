@@ -305,3 +305,14 @@ Authenticated, workspace-scoped `GET /api/v2/analytics/intelligence?days=90` pro
 - Finding recurrence based on recorded lifecycle transitions from `resolved` back to `open` or `confirmed`.
 
 The dashboard displays snapshot count, daily movement, projected points, recurring finding count and target risk concentration. This is explainable descriptive analytics, not machine learning, probability, CVSS, exploitability evidence, or a guarantee of future risk. Similar findings created as separate records are not automatically matched. Snapshot history is required for movement estimates.
+
+
+### Advanced security intelligence
+
+GET /api/v2/analytics/advanced-intelligence returns workspace-scoped current-state indicators for:
+- Active findings grouped by target environment and application module, including severity counts and existing heuristic risk points.
+- Finding age buckets (0–7, 8–30, 31–90 and over 90 days), measured from finding record creation.
+- Active remediation-plan age buckets using remediation-plan creation time, with overdue counts based on due dates earlier than the current date.
+- Critical/high finding concentration by target, including each target's share of all active critical/high findings.
+
+These are descriptive inventory and workflow metrics. They do not establish when an issue was first exposed, prove remediation effectiveness, estimate exploitability, or represent CVSS/business-impact scores. Results are scoped to the authenticated workspace.
