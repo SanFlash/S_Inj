@@ -286,6 +286,35 @@ SOURCE_RULES = [
         "pattern": re.compile(r"\b(?:executeQuery|executeUpdate|execute)\s*\(\s*[\"'][^\n]*[\"']\s*\+", re.IGNORECASE),
         "remediation": "Use PreparedStatement placeholders and bind values rather than concatenating SQL strings.",
     },
+        "id": "SG-SQL-008",
+        "title": "Django raw SQL with dynamic string construction",
+        "severity": "high",
+        "confidence": "medium",
+        "category": "framework_unsafe_query",
+        "cwe": "CWE-89",
+        "pattern": re.compile(r"\.(?:raw|extra)\s*\(\s*(?:f[\"']|[\"'][^\"']*[\"']\s*\+)", re.IGNORECASE),
+        "remediation": "Use Django ORM filters or pass values through the raw() params argument. Never interpolate user input into SQL text.",
+    },
+    {
+        "id": "SG-SQL-009",
+        "title": "SQLAlchemy text query with dynamic interpolation",
+        "severity": "high",
+        "confidence": "medium",
+        "category": "framework_unsafe_query",
+        "cwe": "CWE-89",
+        "pattern": re.compile(r"\btext\s*\(\s*f[\"']", re.IGNORECASE),
+        "remediation": "Use SQLAlchemy bind parameters such as text('... :value') with a separate parameter dictionary.",
+    },
+    {
+        "id": "SG-SQL-010",
+        "title": "Node.js database query with string concatenation",
+        "severity": "high",
+        "confidence": "medium",
+        "category": "framework_unsafe_query",
+        "cwe": "CWE-89",
+        "pattern": re.compile(r"\b(?:query|execute)\s*\(\s*[\"'][^\n]*[\"']\s*\+", re.IGNORECASE),
+        "remediation": "Use the driver's placeholder syntax and pass values separately (for example, query text plus a values array).",
+    },
 ]
 
 
@@ -317,21 +346,21 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
     # into dynamically constructed query variables, then only flag execution
     # when the query argument itself is dynamic (not a bound parameter value).
     taint_source = re.compile(
-        r"\\b([A-Za-z_]\\w*)\\s*=\\s*[^\\n]*(?:request\\.(?:args|form|values|json)|req\\.(?:query|body|params)|input\\s*\\()",
+        r"\b([A-Za-z_]\w*)\s*=\s*[^\n]*(?:request\.(?:args|form|values|json)|req\.(?:query|body|params)|input\s*\()",
         re.IGNORECASE,
     )
     tainted = {match.group(1) for line in lines if (match := taint_source.search(line))}
     dynamic_queries: set[str] = set()
     for line in lines:
-        assignment = re.match(r"\\s*([A-Za-z_]\\w*)\\s*=\\s*(.*)", line)
+        assignment = re.match(r"\s*([A-Za-z_]\w*)\s*=\s*(.*)", line)
         if assignment and assignment.group(1) not in tainted:
             rhs = assignment.group(2)
-            if any(re.search(r"\\b" + re.escape(name) + r"\\b", rhs) for name in tainted) and re.search(r"(?:\\+|%|\\.format\\s*\\(|f[\\\"'])", rhs, re.IGNORECASE):
+            if any(re.search(r"\b" + re.escape(name) + r"\b", rhs) for name in tainted) and re.search(r"(?:\\+|%|\\.format\\s*\\(|f[\\\"'])", rhs, re.IGNORECASE):
                 dynamic_queries.add(assignment.group(1))
     if tainted and dynamic_queries:
         for sink_index, sink_line in enumerate(lines):
             if sql_sink.search(sink_line) and any(
-                re.search(r"\\b" + re.escape(name) + r"\\b", sink_line) for name in dynamic_queries
+                re.search(r"\b" + re.escape(name) + r"\b", sink_line) for name in dynamic_queries
             ):
                 findings.append({
                     "id": str(uuid.uuid4()),
