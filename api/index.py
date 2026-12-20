@@ -2501,6 +2501,100 @@ def analytics_triage_quality_v2(
     }
 
 
+@app.get("/api/v2/analytics/correlation")
+def analytics_correlation_v2(
+    limit: int = Query(default=100, ge=1, le=500),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Correlate active findings by shared CWE/category across authorised workspace targets."""
+    rows = db.execute(
+        select(
+            Finding.id, Finding.target_id, Target.name, Target.environment,
+            Finding.rule_id, Finding.title, Finding.severity, Finding.confidence,
+            Finding.category, Finding.cwe, Finding.module, Finding.filename,
+            Finding.line, Finding.status, Finding.remediation,
+        )
+        .join(Target, Target.id == Finding.target_id)
+        .where(
+            Finding.workspace_id == context["workspace_id"],
+            Finding.status.in_(("open", "confirmed")),
+        )
+        .order_by(Finding.created_at.desc(), Finding.id.desc())
+        .limit(5000)
+    ).all()
+    clusters = {}
+    for row in rows:
+        (finding_id, target_id, target_name, environment, rule_id, title,
+         severity, confidence, category, cwe, module, filename, line,
+         status, remediation) = row
+        key = ((cwe or "unknown").strip().lower(), (category or "unknown").strip().lower())
+        cluster = clusters.setdefault(key, {
+            "cwe": cwe, "category": category, "findings": [],
+            "_targets": {}, "_modules": set(), "_rules": set(),
+            "_severity": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
+        })
+        cluster["findings"].append({
+            "finding_id": finding_id, "target_id": target_id,
+            "target_name": target_name, "environment": environment,
+            "rule_id": rule_id, "title": title, "severity": severity,
+            "confidence": confidence, "module": module, "filename": filename,
+            "line": line, "status": status, "remediation": remediation,
+        })
+        target = cluster["_targets"].setdefault(target_id, {
+            "target_id": target_id, "target_name": target_name,
+            "environment": environment, "findings": 0,
+        })
+        target["findings"] += 1
+        cluster["_modules"].add(module)
+        cluster["_rules"].add(rule_id)
+        cluster["_severity"][severity] = cluster["_severity"].get(severity, 0) + 1
+
+    results = []
+    for cluster in clusters.values():
+        targets = list(cluster.pop("_targets").values())
+        modules = sorted(cluster.pop("_modules"))
+        rules = sorted(cluster.pop("_rules"))
+        severity_counts = cluster.pop("_severity")
+        target_count = len(targets)
+        rule_count = len(rules)
+        finding_count = len(cluster["findings"])
+        if target_count >= 2 and rule_count == 1:
+            signal = "strong_rule_match"
+        elif target_count >= 2:
+            signal = "shared_weakness_pattern"
+        elif finding_count >= 2:
+            signal = "same_target_cluster"
+        else:
+            signal = "single_finding"
+        cluster.update({
+            "finding_count": finding_count,
+            "target_count": target_count,
+            "targets": sorted(targets, key=lambda item: item["target_name"].lower()),
+            "modules": modules,
+            "rule_ids": rules,
+            "severity_counts": severity_counts,
+            "correlation_signal": signal,
+            "priority": "critical" if severity_counts["critical"] else "high" if severity_counts["high"] else "medium" if severity_counts["medium"] else "low",
+        })
+        results.append(cluster)
+    results.sort(key=lambda item: (
+        item["target_count"] < 2,
+        -item["target_count"],
+        -item["finding_count"],
+        item["cwe"],
+        item["category"],
+    ))
+    return {
+        "active_findings_considered": len(rows),
+        "correlation_clusters": len(results),
+        "cross_target_clusters": sum(1 for item in results if item["target_count"] >= 2),
+        "clusters": results[:limit],
+        "methodology": "Findings are grouped by exact CWE and category labels. Cross-target grouping is a review lead, not proof of shared root cause or exploitability.",
+        "limitations": "Only active open/confirmed findings in the latest 5,000 records are considered. Taxonomy quality affects grouping; renamed rules, differing CWE labels, or unrelated implementations can split or combine clusters. No active scan, code execution, or automatic remediation occurs.",
+    }
+
+
 @app.get("/api/v2/analytics/team-workload")
 def analytics_team_workload_v2(
     context: dict[str, Any] = Depends(authenticated_context),
