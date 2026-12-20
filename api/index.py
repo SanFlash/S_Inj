@@ -286,6 +286,7 @@ SOURCE_RULES = [
         "pattern": re.compile(r"\b(?:executeQuery|executeUpdate|execute)\s*\(\s*[\"'][^\n]*[\"']\s*\+", re.IGNORECASE),
         "remediation": "Use PreparedStatement placeholders and bind values rather than concatenating SQL strings.",
     },
+    {
         "id": "SG-SQL-008",
         "title": "Django raw SQL with dynamic string construction",
         "severity": "high",
