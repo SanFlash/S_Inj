@@ -278,3 +278,19 @@ Migration `0011_security_alerts` adds a workspace-scoped alert inbox with dedupl
 - The console includes an Alert Centre with evaluation, acknowledgement and resolution controls.
 
 The scheduled posture-snapshot cron now evaluates each newly captured snapshot against the previous workspace snapshot and persists resulting alerts automatically. Manual evaluation remains available. No email, Slack, SMS or push delivery is implemented yet. Configure and apply migration 0011 before using these endpoints.
+
+
+### Notification preferences and delivery outbox
+
+Migration `0012_notification_outbox` adds workspace-level notification preferences and an idempotent delivery outbox.
+
+- `GET /api/v2/notifications/preferences` reads severity and channel preferences plus provider-configured booleans. Provider credentials are never returned.
+- `PUT /api/v2/notifications/preferences` is owner/admin only. Supports minimum severity (`low`, `medium`, `high`, `critical`), email enablement/recipient, and Slack enablement.
+- `GET /api/v2/notifications/deliveries` lists queued/sent/failed delivery records.
+- `POST /api/v2/notifications/deliveries/{delivery_id}/retry` requeues a failed delivery (owner/admin only).
+
+Configure provider secrets in the deployment environment, not in the database or browser:
+- Slack: `SLACK_WEBHOOK_URL` (HTTPS Slack incoming webhook).
+- SMTP: `SMTP_HOST`, optional `SMTP_PORT` (default 587), `SMTP_FROM`, optional `SMTP_USERNAME` and `SMTP_PASSWORD`. STARTTLS is required.
+
+New alerts meeting the workspace threshold enqueue one delivery per enabled channel. Delivery is attempted by the authenticated Vercel Cron endpoint `GET /api/v2/internal/cron/notification-deliveries`, scheduled daily at 03:10 UTC (08:40 IST). Each batch processes at most 20 queued items; provider failures are recorded as failed and can be retried from the console. Configure `CRON_SECRET` as described above. This daily schedule is a low-frequency Hobby-compatible baseline, not near-real-time delivery. Apply migration 0012 before enabling the feature.
