@@ -2064,6 +2064,89 @@ def update_security_alert_v2(
     return {"id": alert.id, "status": alert.status, "code": alert.code}
 
 
+@app.get("/api/v2/analytics/intelligence")
+def analytics_intelligence_v2(
+    days: int = Query(default=90, ge=14, le=365),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Explainable risk movement and recurrence indicators; not an ML prediction."""
+    workspace_id = context["workspace_id"]
+    today = datetime.now(timezone.utc).date()
+    snapshots = db.scalars(select(SecurityPostureSnapshot).where(
+        SecurityPostureSnapshot.workspace_id == workspace_id,
+        SecurityPostureSnapshot.captured_at >= datetime.now(timezone.utc) - timedelta(days=days),
+    ).order_by(SecurityPostureSnapshot.captured_at.asc()).limit(100)).all()
+    trajectory = [{
+        "captured_at": item.captured_at.isoformat() if item.captured_at else None,
+        "risk_points": float((item.metrics or {}).get("risk_points", 0)),
+        "active_findings": int((item.metrics or {}).get("active_findings_total", 0)),
+        "overdue_remediation": int((item.metrics or {}).get("overdue_active_remediation", 0)),
+    } for item in snapshots]
+    projected = None
+    daily_slope = None
+    if len(trajectory) >= 2:
+        first = snapshots[0].captured_at
+        last = snapshots[-1].captured_at
+        elapsed = max((last - first).total_seconds() / 86400, 1 / 24)
+        daily_slope = round((trajectory[-1]["risk_points"] - trajectory[0]["risk_points"]) / elapsed, 3)
+        projected = round(max(0, trajectory[-1]["risk_points"] + daily_slope * 30), 2)
+    findings = db.execute(
+        select(Finding.target_id, Target.name, Target.environment, Finding.severity, Finding.confidence, Finding.status)
+        .join(Target, Target.id == Finding.target_id)
+        .where(Finding.workspace_id == workspace_id)
+    ).all()
+    severity_points = {"critical": 10, "high": 7, "medium": 4, "low": 2, "info": 0}
+    confidence_factor = {"high": 1.0, "medium": 0.75, "low": 0.5}
+    targets = {}
+    for target_id, name, environment, severity, confidence, status in findings:
+        item = targets.setdefault(target_id, {
+            "target_id": target_id, "target_name": name, "environment": environment,
+            "active_findings": 0, "risk_points": 0.0,
+            "severity": {key: 0 for key in ("critical", "high", "medium", "low", "info")},
+        })
+        if status in {"open", "confirmed"}:
+            item["active_findings"] += 1
+            key = severity if severity in item["severity"] else "info"
+            item["severity"][key] += 1
+            item["risk_points"] += severity_points.get(severity, 0) * confidence_factor.get(confidence, 0.5)
+    target_risk = sorted([{
+        **item, "risk_points": round(item["risk_points"], 2),
+    } for item in targets.values()], key=lambda item: (-item["risk_points"], -item["active_findings"], item["target_name"]))
+    recurrence_rows = db.execute(select(FindingEvent.finding_id).where(
+        FindingEvent.workspace_id == workspace_id,
+        FindingEvent.event_type == "status_changed",
+        FindingEvent.previous_status == "resolved",
+        FindingEvent.new_status.in_(("open", "confirmed")),
+    )).all()
+    recurrence_counts = {}
+    for (finding_id,) in recurrence_rows:
+        recurrence_counts[finding_id] = recurrence_counts.get(finding_id, 0) + 1
+    recurring_ids = [key for key, count in recurrence_counts.items() if count]
+    recurring_findings = db.scalars(select(Finding).where(
+        Finding.workspace_id == workspace_id,
+        Finding.id.in_(recurring_ids) if recurring_ids else Finding.id == "__none__",
+    )).all()
+    recurring = [{
+        "finding_id": item.id, "title": item.title, "severity": item.severity,
+        "reopen_events": recurrence_counts[item.id],
+    } for item in recurring_findings]
+    return {
+        "window_days": days,
+        "snapshot_count": len(trajectory),
+        "risk_trajectory": trajectory,
+        "risk_movement": {
+            "daily_slope": daily_slope,
+            "projected_30_day_risk_points": projected,
+            "direction": "increasing" if daily_slope is not None and daily_slope > 0 else "decreasing" if daily_slope is not None and daily_slope < 0 else "flat_or_insufficient_data",
+            "method": "Straight-line extrapolation of first-to-latest heuristic risk points; not machine learning.",
+        },
+        "target_risk": target_risk[:50],
+        "recurrence": {"recurring_findings_total": len(recurring), "items": recurring[:50]},
+        "limitations": "Projection is a simple descriptive extrapolation, not a probability, forecast guarantee, CVSS score, exploitability assessment, or compliance result. It requires at least two snapshots. Recurrence counts only recorded status transitions from resolved back to open/confirmed; it cannot identify similar but separately created findings.",
+    }
+
+
 @app.get("/api/v2/analytics/governance")
 def analytics_governance_v2(
     limit: int = 100,
