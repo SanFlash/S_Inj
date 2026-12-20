@@ -1161,6 +1161,7 @@ def create_source_review_v2(
         mode="source_review",
         module=payload.module,
         status="completed",
+        created_at=datetime.now(timezone.utc),
     )
     db.add(assessment)
     db.flush()
