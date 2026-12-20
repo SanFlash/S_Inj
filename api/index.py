@@ -2595,6 +2595,102 @@ def analytics_correlation_v2(
     }
 
 
+@app.get("/api/v2/analytics/remediation-recommendations")
+def remediation_recommendations_v2(
+    limit: int = Query(default=100, ge=1, le=500),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Return deterministic SQL injection fix guidance for active workspace findings."""
+    rows = db.execute(
+        select(
+            Finding.id, Finding.rule_id, Finding.title, Finding.severity,
+            Finding.confidence, Finding.cwe, Finding.category, Finding.module,
+            Finding.filename, Finding.line, Finding.remediation,
+            Target.name, Target.environment,
+            FindingRemediation.status, FindingRemediation.due_date,
+            FindingRemediation.assigned_to_user_id,
+        )
+        .join(Target, Target.id == Finding.target_id)
+        .outerjoin(
+            FindingRemediation,
+            (FindingRemediation.finding_id == Finding.id)
+            & (FindingRemediation.workspace_id == context["workspace_id"]),
+        )
+        .where(
+            Finding.workspace_id == context["workspace_id"],
+            Finding.status.in_(("open", "confirmed")),
+        )
+        .order_by(Finding.created_at.desc(), Finding.id.desc())
+        .limit(5000)
+    ).all()
+    today = datetime.now(timezone.utc).date()
+    severity_points = {"critical": 100, "high": 75, "medium": 50, "low": 25, "info": 10}
+    confidence_factor = {"high": 1.0, "medium": 0.8, "low": 0.6}
+    recommendations = []
+    for row in rows:
+        (finding_id, rule_id, title, severity, confidence, cwe, category,
+         module, filename, line, existing_remediation, target_name, environment,
+         plan_status, due_date, assignee_id) = row
+        is_sqli = (cwe or "").upper() == "CWE-89" or "sql" in (category or "").lower()
+        if not is_sqli:
+            continue
+        active_plan = plan_status in {"planned", "in_progress", "submitted"}
+        overdue = bool(active_plan and due_date and due_date < today)
+        no_plan = not active_plan
+        production = (environment or "").lower() == "production"
+        score = round(
+            severity_points.get(severity, 25) * confidence_factor.get(confidence, 0.6)
+            + (30 if overdue else 0) + (15 if no_plan else 0)
+            + (20 if production else 0) + (5 if not assignee_id else 0), 1
+        )
+        recommendations.append({
+            "finding_id": finding_id, "rule_id": rule_id, "title": title,
+            "severity": severity, "confidence": confidence, "cwe": cwe,
+            "category": category, "module": module, "filename": filename,
+            "line": line, "target_name": target_name, "environment": environment,
+            "existing_remediation": existing_remediation,
+            "remediation_status": plan_status or "not_planned",
+            "due_date": due_date.isoformat() if due_date else None,
+            "assigned": bool(assignee_id), "overdue": overdue,
+            "priority_score": score,
+            "root_cause": "Untrusted data may be incorporated into SQL statement text instead of being bound as a value.",
+            "recommended_fix": [
+                "Replace string interpolation, concatenation, or formatting with the database driver's parameterised query API.",
+                "Bind every untrusted value as a parameter; do not attempt to secure SQL by escaping quotes or applying a blacklist.",
+                "For dynamic identifiers (table/column names), use a strict allowlist because bind parameters generally represent values, not SQL identifiers.",
+                "Apply least-privilege database credentials and avoid exposing raw database errors to end users.",
+            ],
+            "secure_examples": {
+                "python_dbapi": 'cursor.execute("SELECT * FROM records WHERE id = %s", (record_id,))  # placeholder is driver-specific; SQLite uses ?',
+                "php_pdo": "$stmt = $pdo->prepare('SELECT * FROM records WHERE id = :id');\n$stmt->execute(['id' => $recordId]);",
+                "java_jdbc": 'PreparedStatement ps = connection.prepareStatement("SELECT * FROM records WHERE id = ?");\nps.setLong(1, recordId);',
+                "node_postgresql": "await pool.query('SELECT * FROM records WHERE id = $1', [recordId]);",
+                "node_mysql2": "await connection.execute('SELECT * FROM records WHERE id = ?', [recordId]);",
+            },
+            "verification_checklist": [
+                "Confirm quotes, comments, Unicode, null, and delimiter-containing input are treated as data.",
+                "Add regression tests for valid, invalid, boundary, and unexpected input.",
+                "Confirm authorization and tenant filters remain in the parameterised query.",
+                "Verify error responses do not disclose SQL, schema, credentials, or stack traces.",
+                "Review database account permissions and confirm least privilege.",
+            ],
+            "guidance_basis": "Deterministic CWE-89 guidance; examples are driver-specific and must be adapted to the application's actual database driver.",
+        })
+    recommendations.sort(key=lambda item: (-item["priority_score"], item["target_name"].lower(), item["finding_id"]))
+    return {
+        "active_sqli_findings_considered": len(recommendations),
+        "recommendations": recommendations[:limit],
+        "priority_model": {
+            "severity_points": severity_points,
+            "confidence_factor": confidence_factor,
+            "additional_points": {"overdue_plan": 30, "no_active_plan": 15, "production_target": 20, "unassigned_plan": 5},
+            "meaning": "Workflow prioritisation heuristic only; not CVSS, exploitability, or measured business impact.",
+        },
+        "limitations": "Guidance is deterministic and limited to active findings classified as CWE-89 or SQL-related category. Code examples are illustrative, driver-specific, and not automatically applied. Review the actual query, ORM, driver, and application context before changing code. This endpoint does not modify findings or remediation plans.",
+    }
+
+
 @app.get("/api/v2/analytics/team-workload")
 def analytics_team_workload_v2(
     context: dict[str, Any] = Depends(authenticated_context),
