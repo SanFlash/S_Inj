@@ -689,7 +689,7 @@ def test_notification_preferences_and_outbox_are_workspace_scoped(authenticated_
     monkeypatch.setenv("SMTP_FROM", "sqlguard@example.test")
     monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/test/test/test")
     saved = client.put("/api/v2/notifications/preferences", headers=headers, json={
-        "minimum_severity": "high", "email_enabled": True,
+        "minimum_severity": "medium", "email_enabled": True,
         "email_recipient": "security@example.test", "slack_enabled": True,
     })
     assert saved.status_code == 200
