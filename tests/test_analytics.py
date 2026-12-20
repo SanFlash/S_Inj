@@ -291,6 +291,11 @@ def test_remediation_effectiveness_and_executive_pdf_are_workspace_scoped(authen
     json_report = client.get("/api/v2/analytics/executive-report?format=json", headers=headers)
     assert json_report.status_code == 200
     assert json_report.json()["remediation_effectiveness"]["verified_total"] == 1
+    assert "advanced_intelligence" in json_report.json()
+    csv_report = client.get("/api/v2/analytics/executive-report?format=csv", headers=headers)
+    assert csv_report.status_code == 200
+    assert csv_report.headers["content-type"].startswith("text/csv")
+    assert "environment" in csv_report.text
     pdf_report = client.get("/api/v2/analytics/executive-report?format=pdf", headers=headers)
     assert pdf_report.status_code == 200
     assert pdf_report.headers["content-type"].startswith("application/pdf")
