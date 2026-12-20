@@ -316,3 +316,8 @@ GET /api/v2/analytics/advanced-intelligence returns workspace-scoped current-sta
 - Critical/high finding concentration by target, including each target's share of all active critical/high findings.
 
 These are descriptive inventory and workflow metrics. They do not establish when an issue was first exposed, prove remediation effectiveness, estimate exploitability, or represent CVSS/business-impact scores. Results are scoped to the authenticated workspace.
+
+
+### Security intelligence report exports
+
+GET /api/v2/analytics/executive-report?format=pdf produces an executive PDF; ?format=json returns the structured report; and ?format=csv exports environment and module risk summaries, finding-age buckets, active-remediation age/overdue buckets, and critical/high target concentration. All exports are generated from the authenticated workspace's recorded data. The PDF and JSON also include the advanced intelligence metrics. These exports are descriptive summaries, not proof of exploitability, remediation effectiveness, or security compliance.
