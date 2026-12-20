@@ -294,3 +294,14 @@ Configure provider secrets in the deployment environment, not in the database or
 - SMTP: `SMTP_HOST`, optional `SMTP_PORT` (default 587), `SMTP_FROM`, optional `SMTP_USERNAME` and `SMTP_PASSWORD`. STARTTLS is required.
 
 New alerts meeting the workspace threshold enqueue one delivery per enabled channel. Delivery is attempted by the authenticated Vercel Cron endpoint `GET /api/v2/internal/cron/notification-deliveries`, scheduled daily at 03:10 UTC (08:40 IST). Each batch processes at most 20 queued items; provider failures are recorded as failed and can be retried from the console. Configure `CRON_SECRET` as described above. This daily schedule is a low-frequency Hobby-compatible baseline, not near-real-time delivery. Apply migration 0012 before enabling the feature.
+
+
+### Security risk intelligence
+
+Authenticated, workspace-scoped `GET /api/v2/analytics/intelligence?days=90` provides:
+- Historical heuristic risk-point trajectory from recorded posture snapshots.
+- Daily first-to-latest risk movement and a 30-day straight-line extrapolation when at least two snapshots exist.
+- Current target-level active finding counts, severity distribution and heuristic risk points.
+- Finding recurrence based on recorded lifecycle transitions from `resolved` back to `open` or `confirmed`.
+
+The dashboard displays snapshot count, daily movement, projected points, recurring finding count and target risk concentration. This is explainable descriptive analytics, not machine learning, probability, CVSS, exploitability evidence, or a guarantee of future risk. Similar findings created as separate records are not automatically matched. Snapshot history is required for movement estimates.
