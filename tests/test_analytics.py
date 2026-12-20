@@ -771,3 +771,65 @@ def test_security_intelligence_is_workspace_scoped_and_requires_auth(authenticat
     assert other.status_code == 200
     assert other.json()["target_risk"] == []
     assert client.get("/api/v2/analytics/intelligence").status_code == 401
+
+
+def test_advanced_intelligence_reports_environment_module_and_age_buckets(authenticated_db_client):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "advanced-intel-owner@example.test")
+    target = client.post("/api/v2/targets", headers=headers, json={
+        "name": "Production Payments", "url": "https://payments-advanced.example.test",
+        "environment": "production", "authorisation_reference": "AUTH-ADVANCED",
+        "scope_hosts": ["payments-advanced.example.test"], "excluded_paths": [],
+    })
+    assert target.status_code == 201
+    review = client.post("/api/v2/reviews/source", headers=headers, json={
+        "target_id": target.json()["id"], "module": "payments",
+        "filename": "payments.py",
+        "source": 'cursor.execute(f"SELECT * FROM payments WHERE id={payment_id}")',
+    })
+    assert review.status_code == 201
+    finding_id = review.json()["findings"][0]["id"]
+    plan = client.put("/api/v2/findings/" + finding_id + "/remediation", headers=headers, json={
+        "status": "in_progress", "due_date": "2020-01-01", "notes": "Age analytics test",
+    })
+    assert plan.status_code == 200
+
+    response = client.get("/api/v2/analytics/advanced-intelligence", headers=headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["active_findings_total"] == 1
+    assert body["high_active"] == 1
+    assert body["environments"][0]["environment"] == "production"
+    assert body["environments"][0]["active_findings"] == 1
+    assert body["modules"][0]["module"] == "payments"
+    assert body["modules"][0]["high"] == 1
+    assert sum(x["total"] for x in body["finding_age"].values()) == 1
+    assert sum(x["total"] for x in body["remediation_age"].values()) == 1
+    assert sum(x["overdue"] for x in body["remediation_age"].values()) == 1
+    assert body["critical_high_concentration"]["total_critical_high"] == 1
+    assert body["critical_high_concentration"]["targets"][0]["share_percent"] == 100.0
+    assert "not CVSS" in body["limitations"]
+
+
+def test_advanced_intelligence_is_workspace_scoped_and_requires_authentication(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "advanced-intel-a@example.test")
+    headers_b = _analytics_workspace(client, "advanced-intel-b@example.test")
+    target = client.post("/api/v2/targets", headers=headers_a, json={
+        "name": "Private Advanced Target", "url": "https://private-advanced.example.test",
+        "environment": "staging", "authorisation_reference": "AUTH-ADV-PRIVATE",
+        "scope_hosts": ["private-advanced.example.test"], "excluded_paths": [],
+    })
+    client.post("/api/v2/reviews/source", headers=headers_a, json={
+        "target_id": target.json()["id"], "module": "casino",
+        "filename": "casino.py",
+        "source": 'cursor.execute(f"SELECT * FROM games WHERE id={game_id}")',
+    })
+    own = client.get("/api/v2/analytics/advanced-intelligence", headers=headers_a)
+    other = client.get("/api/v2/analytics/advanced-intelligence", headers=headers_b)
+    assert own.status_code == 200
+    assert own.json()["active_findings_total"] == 1
+    assert other.status_code == 200
+    assert other.json()["active_findings_total"] == 0
+    assert other.json()["environments"] == []
+    assert client.get("/api/v2/analytics/advanced-intelligence").status_code == 401
