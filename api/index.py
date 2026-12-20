@@ -1980,7 +1980,8 @@ def list_notification_deliveries_v2(
     rows = db.scalars(query.order_by(NotificationDelivery.created_at.desc()).limit(limit)).all()
     return {"deliveries_total": len(rows), "deliveries": [{
         "id": item.id, "alert_id": item.alert_id, "channel": item.channel,
-        "status": item.status, "attempts": item.attempts,
+        "status": item.status, "attempts": item.attempts, "max_attempts": item.max_attempts,
+        "next_attempt_at": item.next_attempt_at.isoformat() if item.next_attempt_at else None,
         "last_error": item.last_error, "created_at": item.created_at.isoformat(),
         "updated_at": item.updated_at.isoformat(),
         "sent_at": item.sent_at.isoformat() if item.sent_at else None,
@@ -2003,6 +2004,8 @@ def retry_notification_delivery_v2(
     if item.status != "failed":
         raise HTTPException(status_code=409, detail="Only failed deliveries can be retried")
     item.status = "queued"
+    item.attempts = 0
+    item.next_attempt_at = None
     item.last_error = None
     item.updated_at = datetime.now(timezone.utc)
     record_audit(db, context, "notification.delivery.retried", "notification_delivery", item.id, {"channel": item.channel})
