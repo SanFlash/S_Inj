@@ -727,3 +727,47 @@ def test_notification_preferences_reject_unconfigured_provider(authenticated_db_
         "email_recipient": "security@example.test", "slack_enabled": False,
     })
     assert response.status_code == 409
+
+
+def test_security_intelligence_risk_movement_and_recurrence(authenticated_db_client):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "intelligence-owner@example.test")
+    target = client.post("/api/v2/targets", headers=headers, json={
+        "name": "Intelligence QA", "url": "https://intelligence.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-INTELLIGENCE",
+        "scope_hosts": ["intelligence.example.test"], "excluded_paths": [],
+    })
+    assert target.status_code == 201
+    assert client.post("/api/v2/analytics/snapshots", headers=headers).status_code == 201
+    review = client.post("/api/v2/reviews/source", headers=headers, json={
+        "target_id": target.json()["id"], "module": "wallet",
+        "filename": "wallet_intelligence.py",
+        "source": 'cursor.execute(f"SELECT * FROM wallet WHERE id={wallet_id}")',
+    })
+    assert review.status_code == 201
+    finding_id = review.json()["findings"][0]["id"]
+    assert client.patch("/api/v2/findings/" + finding_id, headers=headers, json={"status": "resolved"}).status_code == 200
+    assert client.patch("/api/v2/findings/" + finding_id, headers=headers, json={"status": "open"}).status_code == 200
+    assert client.post("/api/v2/analytics/snapshots", headers=headers).status_code == 201
+
+    result = client.get("/api/v2/analytics/intelligence?days=90", headers=headers)
+    assert result.status_code == 200
+    body = result.json()
+    assert body["snapshot_count"] == 2
+    assert body["risk_movement"]["projected_30_day_risk_points"] is not None
+    assert body["target_risk"][0]["target_id"] == target.json()["id"]
+    assert body["recurrence"]["recurring_findings_total"] == 1
+    assert body["recurrence"]["items"][0]["reopen_events"] == 1
+
+
+def test_security_intelligence_is_workspace_scoped_and_requires_auth(authenticated_db_client):
+    client = authenticated_db_client
+    headers_a = _analytics_workspace(client, "intelligence-scope-a@example.test")
+    headers_b = _analytics_workspace(client, "intelligence-scope-b@example.test")
+    result = client.get("/api/v2/analytics/intelligence", headers=headers_a)
+    assert result.status_code == 200
+    assert result.json()["snapshot_count"] == 0
+    other = client.get("/api/v2/analytics/intelligence", headers=headers_b)
+    assert other.status_code == 200
+    assert other.json()["target_risk"] == []
+    assert client.get("/api/v2/analytics/intelligence").status_code == 401
