@@ -1,4 +1,4 @@
-"""Bounded notification delivery for configured Slack and SMTP providers."""
+"""Bounded, retry-aware notification delivery for Slack and SMTP."""
 from __future__ import annotations
 
 import json
@@ -6,11 +6,11 @@ import os
 import smtplib
 import ssl
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from urllib.parse import urlparse
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from api.database import NotificationDelivery, NotificationPreference, SecurityAlert
@@ -52,17 +52,21 @@ def _send_email(recipient: str, alert: SecurityAlert) -> None:
 def dispatch_pending(db: Session, *, limit: int = 20) -> dict:
     if not 1 <= limit <= 50:
         raise ValueError("limit must be between 1 and 50")
+    now = datetime.now(timezone.utc)
     rows = db.scalars(
         select(NotificationDelivery)
-        .where(NotificationDelivery.status == "queued")
+        .where(
+            NotificationDelivery.status == "queued",
+            or_(NotificationDelivery.next_attempt_at.is_(None), NotificationDelivery.next_attempt_at <= now),
+        )
         .order_by(NotificationDelivery.created_at.asc())
         .limit(limit)
         .with_for_update(skip_locked=True)
     ).all()
-    sent = failed = 0
+    sent = failed = retried = 0
     for delivery in rows:
         delivery.attempts += 1
-        delivery.updated_at = datetime.now(timezone.utc)
+        delivery.updated_at = now
         try:
             alert = db.scalar(select(SecurityAlert).where(
                 SecurityAlert.id == delivery.alert_id,
@@ -80,12 +84,21 @@ def dispatch_pending(db: Session, *, limit: int = 20) -> dict:
             else:
                 raise ValueError("Notification channel is no longer enabled or configured")
             delivery.status = "sent"
-            delivery.sent_at = datetime.now(timezone.utc)
+            delivery.sent_at = now
+            delivery.next_attempt_at = None
             delivery.last_error = None
             sent += 1
         except Exception as exc:
-            delivery.status = "failed"
             delivery.last_error = str(exc)[:500]
-            failed += 1
+            if delivery.attempts >= delivery.max_attempts:
+                delivery.status = "failed"
+                delivery.next_attempt_at = None
+                failed += 1
+            else:
+                # 1, 2, 4, 8... minute backoff, capped at one hour.
+                delay_minutes = min(60, 2 ** (delivery.attempts - 1))
+                delivery.status = "queued"
+                delivery.next_attempt_at = now + timedelta(minutes=delay_minutes)
+                retried += 1
     db.commit()
-    return {"processed": len(rows), "sent": sent, "failed": failed}
+    return {"processed": len(rows), "sent": sent, "retried": retried, "failed": failed}
