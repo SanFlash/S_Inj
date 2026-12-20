@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, NotificationDelivery, NotificationPreference, SecurityAlert, SecurityPostureSnapshot, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
 from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
+from api.static_analysis import analyse_python_source
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 APP_VERSION = "0.1.0"
@@ -471,6 +472,13 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
                 "status": "open",
                 "created_at": datetime.now(timezone.utc).isoformat(),
             })
+    if filename.rsplit(".", 1)[-1].lower() == "py":
+        existing_lines = {item["line"] for item in findings if item["rule_id"] in {"SG-SQL-004", "SG-SQL-005"}}
+        for ast_finding in analyse_python_source(source, filename, module):
+            if ast_finding["line"] not in existing_lines:
+                ast_finding["id"] = str(uuid.uuid4())
+                ast_finding["created_at"] = datetime.now(timezone.utc).isoformat()
+                findings.append(ast_finding)
     findings.sort(key=lambda item: (item["line"], item["rule_id"]))
     return findings
 
