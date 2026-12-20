@@ -370,10 +370,37 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
             if any(re.search(r"\b" + re.escape(name) + r"\b", rhs) for name in tainted) and re.search(r"(?:\+|%|\.format\s*\(|f[\"'])", rhs, re.IGNORECASE):
                 dynamic_queries.add(assignment.group(1))
     if tainted and dynamic_queries:
-        for sink_index, sink_line in enumerate(lines):
-            if sql_sink.search(sink_line) and any(
-                re.search(r"\b" + re.escape(name) + r"\b", sink_line) for name in dynamic_queries
-            ):
+        for sink_match in sql_sink.finditer(source):
+            open_index = source.find("(", sink_match.start())
+            depth = 0
+            quote = None
+            escaped_char = False
+            close_index = None
+            for position in range(open_index, min(len(source), open_index + 1600)):
+                char = source[position]
+                if quote:
+                    if escaped_char:
+                        escaped_char = False
+                    elif char == "\\":
+                        escaped_char = True
+                    elif char == quote:
+                        quote = None
+                    continue
+                if char in ("'", '"', "`"):
+                    quote = char
+                elif char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_index = position
+                        break
+            if close_index is None:
+                continue
+            call_expression = source[open_index + 1:close_index]
+            if any(re.search(r"\b" + re.escape(name) + r"\b", call_expression) for name in dynamic_queries):
+                sink_index = source.count("\n", 0, sink_match.start())
+                sink_line = lines[sink_index] if sink_index < len(lines) else "SQL execution call"
                 findings.append({
                     "id": str(uuid.uuid4()),
                     "rule_id": "SG-SQL-004",
