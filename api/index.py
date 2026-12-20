@@ -1641,14 +1641,16 @@ def scheduled_posture_snapshots_v2(
                     SecurityAlert.fingerprint == fingerprint,
                 ))
                 if existing is None:
-                    db.add(SecurityAlert(
+                    alert = SecurityAlert(
                         id=str(uuid.uuid4()), workspace_id=workspace_id,
                         fingerprint=fingerprint, code=item["code"],
                         severity=item["severity"], message=item["message"],
                         status="open", occurrences=1,
                         first_seen_at=datetime.now(timezone.utc),
                         last_seen_at=datetime.now(timezone.utc),
-                    ))
+                    )
+                    db.add(alert)
+                    _queue_alert_notifications(db, alert, workspace_id)
     db.commit()
     return {"workspaces_processed": len(captured), "snapshots_created": len(captured), "alerts_evaluated": max(0, len(captured)), "snapshots": captured}
 
@@ -1845,6 +1847,7 @@ def evaluate_security_alerts_v2(
                 status="open", occurrences=1, first_seen_at=now, last_seen_at=now,
             )
             db.add(alert)
+            _queue_alert_notifications(db, alert, context["workspace_id"])
             created += 1
         else:
             alert.last_seen_at = now
