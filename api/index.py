@@ -20,7 +20,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, SecurityAlert, SecurityPostureSnapshot, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, NotificationDelivery, NotificationPreference, SecurityAlert, SecurityPostureSnapshot, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
 from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from pydantic import BaseModel, Field, HttpUrl, field_validator
@@ -1860,6 +1860,134 @@ def evaluate_security_alerts_v2(
         } for item in persisted],
         "limitations": "Alerts are persisted from snapshot comparisons when this endpoint is invoked. Repeated evaluations of the same snapshot pair are deduplicated. This endpoint does not send email, chat, SMS, or push notifications.",
     }
+
+
+def _queue_alert_notifications(db: Session, alert: SecurityAlert, workspace_id: str) -> int:
+    preference = db.scalar(select(NotificationPreference).where(NotificationPreference.workspace_id == workspace_id))
+    if preference is None:
+        return 0
+    rank = {"info": 0, "low": 1, "medium": 2, "warning": 2, "high": 3, "critical": 4}
+    if rank.get(alert.severity, 0) < rank.get(preference.minimum_severity, 3):
+        return 0
+    now = datetime.now(timezone.utc)
+    queued = 0
+    channels = []
+    if preference.email_enabled and preference.email_recipient:
+        channels.append("email")
+    if preference.slack_enabled:
+        channels.append("slack")
+    for channel in channels:
+        existing = db.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.alert_id == alert.id,
+            NotificationDelivery.channel == channel,
+        ))
+        if existing is None:
+            db.add(NotificationDelivery(
+                id=str(uuid.uuid4()), workspace_id=workspace_id,
+                alert_id=alert.id, channel=channel, status="queued",
+                attempts=0, created_at=now, updated_at=now,
+            ))
+            queued += 1
+    return queued
+
+
+@app.get("/api/v2/notifications/preferences")
+def get_notification_preferences_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    item = db.scalar(select(NotificationPreference).where(NotificationPreference.workspace_id == context["workspace_id"]))
+    if item is None:
+        return {"minimum_severity": "high", "email_enabled": False, "email_recipient": None, "slack_enabled": False,
+                "provider_configuration": {"email": bool(os.getenv("SMTP_HOST")), "slack": bool(os.getenv("SLACK_WEBHOOK_URL"))}}
+    return {"minimum_severity": item.minimum_severity, "email_enabled": item.email_enabled,
+            "email_recipient": item.email_recipient, "slack_enabled": item.slack_enabled,
+            "provider_configuration": {"email": bool(os.getenv("SMTP_HOST")), "slack": bool(os.getenv("SLACK_WEBHOOK_URL"))}}
+
+
+@app.put("/api/v2/notifications/preferences")
+def put_notification_preferences_v2(
+    payload: dict[str, Any],
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    require_role(context, "owner", "admin")
+    severity = payload.get("minimum_severity", "high")
+    if severity not in {"low", "medium", "high", "critical"}:
+        raise HTTPException(status_code=422, detail="minimum_severity must be low, medium, high, or critical")
+    email_enabled = payload.get("email_enabled", False)
+    slack_enabled = payload.get("slack_enabled", False)
+    recipient = payload.get("email_recipient")
+    if not isinstance(email_enabled, bool) or not isinstance(slack_enabled, bool):
+        raise HTTPException(status_code=422, detail="Notification channel flags must be booleans")
+    if email_enabled and (not isinstance(recipient, str) or not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", recipient.strip())):
+        raise HTTPException(status_code=422, detail="A valid email_recipient is required when email is enabled")
+    if slack_enabled and not os.getenv("SLACK_WEBHOOK_URL"):
+        raise HTTPException(status_code=409, detail="Slack provider is not configured by the deployment administrator")
+    if email_enabled and not os.getenv("SMTP_HOST"):
+        raise HTTPException(status_code=409, detail="SMTP provider is not configured by the deployment administrator")
+    workspace_id = context["workspace_id"]
+    item = db.scalar(select(NotificationPreference).where(NotificationPreference.workspace_id == workspace_id))
+    now = datetime.now(timezone.utc)
+    if item is None:
+        item = NotificationPreference(id=str(uuid.uuid4()), workspace_id=workspace_id, updated_at=now)
+        db.add(item)
+    item.minimum_severity = severity
+    item.email_enabled = email_enabled
+    item.email_recipient = recipient.strip() if email_enabled else None
+    item.slack_enabled = slack_enabled
+    item.updated_by_user_id = context["user"].id
+    item.updated_at = now
+    record_audit(db, context, "notifications.preferences.updated", "notification_preferences", item.id, {
+        "minimum_severity": severity, "email_enabled": email_enabled, "slack_enabled": slack_enabled,
+    })
+    db.commit()
+    return {"minimum_severity": item.minimum_severity, "email_enabled": item.email_enabled,
+            "email_recipient": item.email_recipient, "slack_enabled": item.slack_enabled,
+            "provider_configuration": {"email": bool(os.getenv("SMTP_HOST")), "slack": bool(os.getenv("SLACK_WEBHOOK_URL"))}}
+
+
+@app.get("/api/v2/notifications/deliveries")
+def list_notification_deliveries_v2(
+    status: str | None = Query(default=None, pattern="^(queued|sent|failed)$"),
+    limit: int = Query(default=100, ge=1, le=500),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    query = select(NotificationDelivery).where(NotificationDelivery.workspace_id == context["workspace_id"])
+    if status:
+        query = query.where(NotificationDelivery.status == status)
+    rows = db.scalars(query.order_by(NotificationDelivery.created_at.desc()).limit(limit)).all()
+    return {"deliveries_total": len(rows), "deliveries": [{
+        "id": item.id, "alert_id": item.alert_id, "channel": item.channel,
+        "status": item.status, "attempts": item.attempts,
+        "last_error": item.last_error, "created_at": item.created_at.isoformat(),
+        "updated_at": item.updated_at.isoformat(),
+        "sent_at": item.sent_at.isoformat() if item.sent_at else None,
+    } for item in rows]}
+
+
+@app.post("/api/v2/notifications/deliveries/{delivery_id}/retry")
+def retry_notification_delivery_v2(
+    delivery_id: str,
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    require_role(context, "owner", "admin")
+    item = db.scalar(select(NotificationDelivery).where(
+        NotificationDelivery.id == delivery_id,
+        NotificationDelivery.workspace_id == context["workspace_id"],
+    ))
+    if item is None:
+        raise HTTPException(status_code=404, detail="Delivery not found")
+    if item.status != "failed":
+        raise HTTPException(status_code=409, detail="Only failed deliveries can be retried")
+    item.status = "queued"
+    item.last_error = None
+    item.updated_at = datetime.now(timezone.utc)
+    record_audit(db, context, "notification.delivery.retried", "notification_delivery", item.id, {"channel": item.channel})
+    db.commit()
+    return {"id": item.id, "status": item.status}
 
 
 @app.get("/api/v2/alerts")
