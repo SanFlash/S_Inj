@@ -2559,7 +2559,7 @@ def analytics_remediation_effectiveness_v2(
 
 @app.get("/api/v2/analytics/executive-report")
 def analytics_executive_report_v2(
-    format: str = Query(default="pdf", pattern="^(pdf|json)$"),
+    format: str = Query(default="pdf", pattern="^(pdf|json|csv)$"),
     context: dict[str, Any] = Depends(authenticated_context),
     db: Session = Depends(get_db),
 ):
@@ -2569,6 +2569,7 @@ def analytics_executive_report_v2(
     lifecycle = analytics_lifecycle_v2(context=context, db=db)
     posture = analytics_posture_v2(context=context, db=db)
     governance = analytics_governance_v2(context=context, db=db)
+    advanced = analytics_advanced_intelligence_v2(context=context, db=db)
     report = {
         "report_title": "SQLGuard AI Executive Security Summary",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -2578,10 +2579,29 @@ def analytics_executive_report_v2(
         "lifecycle": lifecycle,
         "target_posture": posture,
         "security_governance": governance,
+        "advanced_intelligence": advanced,
         "scope_note": "This report summarises stored passive/source-review records and human workflow dispositions. It is not an active penetration test, exploit validation, compliance attestation, or proof that targets are secure.",
     }
     if format == "json":
         return report
+    if format == "csv":
+        import csv
+        from io import StringIO
+        output = StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["section", "name", "environment_or_module", "count", "risk_points", "share_percent", "age_bucket", "overdue"])
+        for item in advanced.get("environments", []):
+            writer.writerow(["environment", item["environment"], "", item["active_findings"], item["risk_points"], "", "", ""])
+        for item in advanced.get("modules", []):
+            writer.writerow(["module", item["module"], "", item["active_findings"], item["risk_points"], "", "", ""])
+        for bucket, item in advanced.get("finding_age", {}).items():
+            writer.writerow(["finding_age", "", "", item["total"], "", "", bucket, ""])
+        for bucket, item in advanced.get("remediation_age", {}).items():
+            writer.writerow(["remediation_age", "", "", item["total"], "", "", bucket, item["overdue"]])
+        for item in advanced.get("critical_high_concentration", {}).get("targets", []):
+            writer.writerow(["critical_high_target", item["target_name"], "", item["critical_high_findings"], "", item["share_percent"], "", ""])
+        from fastapi.responses import Response
+        return Response(content=output.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=sqlguard-security-intelligence.csv"})
     from xml.sax.saxutils import escape
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -2624,6 +2644,13 @@ def analytics_executive_report_v2(
     story.append(Paragraph(escape(governance["limitations"]), styles["BodyText"]))
     story.append(Paragraph("Remediation workflow status", styles["Heading2"]))
     story.append(Paragraph(escape(str(remediation.get("by_status", {}))), styles["BodyText"]))
+    story.append(Paragraph("Advanced security intelligence", styles["Heading2"]))
+    story.append(Paragraph("Environment comparison: " + escape(str([{ "environment": x["environment"], "active_findings": x["active_findings"], "risk_points": x["risk_points"] } for x in advanced.get("environments", [])])), styles["BodyText"]))
+    story.append(Paragraph("Module concentration: " + escape(str([{ "module": x["module"], "active_findings": x["active_findings"], "risk_points": x["risk_points"] } for x in advanced.get("modules", [])])), styles["BodyText"]))
+    story.append(Paragraph("Finding age buckets: " + escape(str(advanced.get("finding_age", {}))), styles["BodyText"]))
+    story.append(Paragraph("Active remediation age buckets: " + escape(str(advanced.get("remediation_age", {}))), styles["BodyText"]))
+    story.append(Paragraph("Critical/high concentration by target: " + escape(str(advanced.get("critical_high_concentration", {}))), styles["BodyText"]))
+    story.append(Paragraph(escape(advanced["limitations"]), styles["BodyText"]))
     story.append(Paragraph("Interpretation and limitations", styles["Heading2"]))
     story.append(Paragraph(escape(report["scope_note"]), styles["BodyText"]))
     story.append(Paragraph(escape(remediation["limitations"]), styles["BodyText"]))
