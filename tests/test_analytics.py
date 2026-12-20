@@ -680,3 +680,50 @@ def test_scheduled_snapshot_automatically_persists_posture_alerts(authenticated_
         "RISK_SCORE_INCREASED", "HIGH_FINDINGS_INCREASED",
         "CRITICAL_FINDINGS_INCREASED",
     } for item in alerts.json()["alerts"])
+
+
+def test_notification_preferences_and_outbox_are_workspace_scoped(authenticated_db_client, monkeypatch):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "notification-owner@example.test")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_FROM", "sqlguard@example.test")
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/test/test/test")
+    saved = client.put("/api/v2/notifications/preferences", headers=headers, json={
+        "minimum_severity": "high", "email_enabled": True,
+        "email_recipient": "security@example.test", "slack_enabled": True,
+    })
+    assert saved.status_code == 200
+    assert saved.json()["email_recipient"] == "security@example.test"
+    assert "SLACK_WEBHOOK_URL" not in str(saved.json())
+
+    target = client.post("/api/v2/targets", headers=headers, json={
+        "name": "Notification QA", "url": "https://notification.example.test",
+        "environment": "qa", "authorisation_reference": "AUTH-NOTIFY",
+        "scope_hosts": ["notification.example.test"], "excluded_paths": [],
+    })
+    assert target.status_code == 201
+    assert client.post("/api/v2/analytics/snapshots", headers=headers).status_code == 201
+    review = client.post("/api/v2/reviews/source", headers=headers, json={
+        "target_id": target.json()["id"], "module": "payments",
+        "filename": "notification_query.py",
+        "source": 'cursor.execute(f"SELECT * FROM payments WHERE id={payment_id}")',
+    })
+    assert review.status_code == 201
+    assert client.post("/api/v2/analytics/snapshots", headers=headers).status_code == 201
+    evaluated = client.post("/api/v2/alerts/evaluate", headers=headers)
+    assert evaluated.status_code == 200
+    deliveries = client.get("/api/v2/notifications/deliveries", headers=headers)
+    assert deliveries.status_code == 200
+    assert {item["channel"] for item in deliveries.json()["deliveries"]} == {"email", "slack"}
+    assert all(item["status"] == "queued" for item in deliveries.json()["deliveries"])
+
+
+def test_notification_preferences_reject_unconfigured_provider(authenticated_db_client, monkeypatch):
+    client = authenticated_db_client
+    headers = _analytics_workspace(client, "notification-provider-owner@example.test")
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    response = client.put("/api/v2/notifications/preferences", headers=headers, json={
+        "minimum_severity": "high", "email_enabled": True,
+        "email_recipient": "security@example.test", "slack_enabled": False,
+    })
+    assert response.status_code == 409
