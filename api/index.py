@@ -1988,6 +1988,48 @@ def list_notification_deliveries_v2(
     } for item in rows]}
 
 
+@app.get("/api/v2/notifications/summary")
+def notification_summary_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Return workspace-scoped delivery counters for the notification operations centre."""
+    workspace_id = context["workspace_id"]
+    grouped = db.execute(
+        select(NotificationDelivery.status, func.count(NotificationDelivery.id))
+        .where(NotificationDelivery.workspace_id == workspace_id)
+        .group_by(NotificationDelivery.status)
+    ).all()
+    counts = {status: count for status, count in grouped}
+    channel_rows = db.execute(
+        select(NotificationDelivery.channel, func.count(NotificationDelivery.id))
+        .where(NotificationDelivery.workspace_id == workspace_id)
+        .group_by(NotificationDelivery.channel)
+    ).all()
+    now = datetime.now(timezone.utc)
+    due_query = select(func.count(NotificationDelivery.id)).where(
+        NotificationDelivery.workspace_id == workspace_id,
+        NotificationDelivery.status == "queued",
+        or_(NotificationDelivery.next_attempt_at.is_(None), NotificationDelivery.next_attempt_at <= now),
+    )
+    waiting_query = select(func.count(NotificationDelivery.id)).where(
+        NotificationDelivery.workspace_id == workspace_id,
+        NotificationDelivery.status == "queued",
+        NotificationDelivery.next_attempt_at > now,
+    )
+    return {
+        "total": sum(counts.values()),
+        "queued": counts.get("queued", 0),
+        "sent": counts.get("sent", 0),
+        "failed": counts.get("failed", 0),
+        "dead_letter": counts.get("failed", 0),
+        "retry_due": db.scalar(due_query) or 0,
+        "retry_waiting": db.scalar(waiting_query) or 0,
+        "by_channel": {channel: count for channel, count in channel_rows},
+        "limitations": "Provider reachability is inferred from delivery outcomes; this endpoint does not actively probe SMTP or Slack."
+    }
+
+
 @app.post("/api/v2/notifications/deliveries/{delivery_id}/retry")
 def retry_notification_delivery_v2(
     delivery_id: str,
