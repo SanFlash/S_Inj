@@ -2433,6 +2433,74 @@ def analytics_governance_v2(
     }
 
 
+@app.get("/api/v2/analytics/triage-quality")
+def analytics_triage_quality_v2(
+    limit: int = Query(default=100, ge=1, le=500),
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Surface human-review candidates and historical disposition patterns; never auto-label findings."""
+    workspace_id = context["workspace_id"]
+    rows = db.execute(
+        select(
+            Finding.id, Finding.target_id, Target.name, Finding.rule_id,
+            Finding.title, Finding.severity, Finding.confidence, Finding.module,
+            Finding.filename, Finding.line, Finding.status, Finding.created_at,
+        )
+        .join(Target, Target.id == Finding.target_id)
+        .where(Finding.workspace_id == workspace_id)
+        .order_by(Finding.created_at.desc(), Finding.id.desc())
+        .limit(5000)
+    ).all()
+    groups = {}
+    review_candidates = []
+    status_totals = {"open": 0, "confirmed": 0, "false_positive": 0, "resolved": 0}
+    for row in rows:
+        (finding_id, target_id, target_name, rule_id, title, severity,
+         confidence, module, filename, line, status, created_at) = row
+        status_totals[status] = status_totals.get(status, 0) + 1
+        key = (rule_id, module)
+        group = groups.setdefault(key, {
+            "rule_id": rule_id, "module": module, "observations": 0,
+            "false_positive": 0, "confirmed": 0, "open": 0, "resolved": 0,
+        })
+        group["observations"] += 1
+        group[status] = group.get(status, 0) + 1
+        if status in {"open", "confirmed"} and confidence == "low":
+            review_candidates.append({
+                "finding_id": finding_id, "target_id": target_id,
+                "target_name": target_name, "rule_id": rule_id,
+                "title": title, "severity": severity, "confidence": confidence,
+                "module": module, "filename": filename, "line": line,
+                "status": status, "created_at": created_at.isoformat() if created_at else None,
+                "review_reason": "Low-confidence active finding: validate source context and evidence before escalation.",
+            })
+    patterns = []
+    for group in groups.values():
+        total = group["observations"]
+        group["false_positive_rate_percent"] = round(group["false_positive"] * 100 / total, 1) if total else 0.0
+        group["historical_false_positive_signal"] = (
+            "elevated" if total >= 5 and group["false_positive_rate_percent"] >= 40
+            else "limited_history" if total < 5
+            else "no_elevated_signal"
+        )
+        patterns.append(group)
+    patterns.sort(key=lambda item: (-item["false_positive_rate_percent"], -item["observations"], item["rule_id"]))
+    review_candidates.sort(key=lambda item: (
+        item["severity"] not in {"critical", "high"},
+        item["created_at"] or "",
+    ))
+    return {
+        "records_considered": len(rows),
+        "status_totals": status_totals,
+        "low_confidence_active_total": len(review_candidates),
+        "review_candidates": review_candidates[:limit],
+        "rule_module_disposition": patterns[:limit],
+        "methodology": "Historical disposition rates are descriptive signals grouped by rule ID and module. They are not model accuracy, calibrated probabilities, or proof that a current finding is false positive.",
+        "limitations": "Only the latest 5,000 stored findings are considered. Low confidence is a human-review prompt, not an automatic downgrade. No finding status is changed by this endpoint.",
+    }
+
+
 @app.get("/api/v2/analytics/team-workload")
 def analytics_team_workload_v2(
     context: dict[str, Any] = Depends(authenticated_context),
