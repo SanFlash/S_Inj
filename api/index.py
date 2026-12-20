@@ -327,6 +327,8 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
         for rule in SOURCE_RULES:
             extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
             framework_extensions = {
+                "SG-SQL-006": {"php"},
+                "SG-SQL-007": {"java"},
                 "SG-SQL-008": {"py"},
                 "SG-SQL-009": {"py"},
                 "SG-SQL-010": {"js", "jsx", "ts", "tsx", "mjs", "cjs"},
@@ -359,7 +361,7 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
         re.IGNORECASE,
     )
     tainted = {match.group(1) for line in lines if (match := taint_source.search(line))}
-    sql_sink = re.compile(r"\\b(?:execute|executemany)\\s*\\(", re.IGNORECASE)
+    sql_sink = re.compile(r"\b(?:execute|executemany)\s*\(", re.IGNORECASE)
     dynamic_queries: set[str] = set()
     for line in lines:
         assignment = re.match(r"\s*([A-Za-z_]\w*)\s*=\s*(.*)", line)
