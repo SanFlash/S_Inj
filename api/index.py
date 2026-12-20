@@ -327,13 +327,40 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
                         "created_at": datetime.now(timezone.utc).isoformat(),
                     })
                 break
-    # Detect multiline execute calls whose statement construction uses concatenation
-    # or .format(); cap the lookahead to avoid unbounded cross-file matches.
-    multiline_concat = re.compile(
-        r"\b(?:execute|executemany)\s*\([\s\S]{0,1200}?(?:\+\s*[A-Za-z_]|\.format\s*\()",
-        re.IGNORECASE,
-    )
-    for match in multiline_concat.finditer(source):
+    # Inspect each execute(...) call with a bounded parenthesis walk. This
+    # prevents a plus sign in a later, unrelated statement from being attributed
+    # to an earlier call and only adds SG-SQL-005 for genuinely multiline calls.
+    call_start = re.compile(r"\b(?:execute|executemany)\s*\(", re.IGNORECASE)
+    for match in call_start.finditer(source):
+        open_index = source.find("(", match.start())
+        depth = 0
+        quote = None
+        escaped_char = False
+        close_index = None
+        for position in range(open_index, min(len(source), open_index + 1600)):
+            char = source[position]
+            if quote:
+                if escaped_char:
+                    escaped_char = False
+                elif char == "\\":
+                    escaped_char = True
+                elif char == quote:
+                    quote = None
+                continue
+            if char in ("'", '"', "`"):
+                quote = char
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    close_index = position
+                    break
+        if close_index is None:
+            continue
+        expression = source[open_index + 1:close_index]
+        if "\n" not in expression or not re.search(r"(?:\+\s*[A-Za-z_]|\.format\s*\()", expression):
+            continue
         line_number = source.count("\n", 0, match.start()) + 1
         if not any(item["rule_id"] == "SG-SQL-005" and item["line"] == line_number for item in findings):
             evidence_line = lines[line_number - 1].strip() if line_number <= len(lines) else "Multiline SQL execution expression"
