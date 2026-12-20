@@ -2152,6 +2152,128 @@ def analytics_intelligence_v2(
     }
 
 
+@app.get("/api/v2/analytics/advanced-intelligence")
+def analytics_advanced_intelligence_v2(
+    context: dict[str, Any] = Depends(authenticated_context),
+    db: Session = Depends(get_db),
+):
+    """Workspace-scoped environment, module, finding-age and remediation-age indicators."""
+    workspace_id = context["workspace_id"]
+    today = datetime.now(timezone.utc).date()
+    rows = db.execute(
+        select(
+            Finding.id, Finding.severity, Finding.confidence, Finding.status,
+            Finding.module, Finding.created_at, Target.id, Target.name,
+            Target.environment, FindingRemediation.status,
+            FindingRemediation.due_date, FindingRemediation.created_at,
+        )
+        .join(Target, Target.id == Finding.target_id)
+        .outerjoin(FindingRemediation, FindingRemediation.finding_id == Finding.id)
+        .where(Finding.workspace_id == workspace_id, Target.workspace_id == workspace_id)
+        .order_by(Finding.created_at.asc(), Finding.id.asc())
+    ).all()
+    severity_points = {"critical": 10, "high": 7, "medium": 4, "low": 2, "info": 0}
+    confidence_factor = {"high": 1.0, "medium": 0.75, "low": 0.5}
+    age_keys = ("0_7_days", "8_30_days", "31_90_days", "over_90_days")
+    finding_age = {key: {"total": 0, "active": 0} for key in age_keys}
+    remediation_age = {key: {"total": 0, "overdue": 0} for key in age_keys}
+    environments = {}
+    modules = {}
+    critical_high_by_target = {}
+    active_total = critical_total = high_total = 0
+    now = datetime.now(timezone.utc)
+
+    def age_bucket(days_old):
+        if days_old <= 7:
+            return "0_7_days"
+        if days_old <= 30:
+            return "8_30_days"
+        if days_old <= 90:
+            return "31_90_days"
+        return "over_90_days"
+
+    for row in rows:
+        (finding_id, severity, confidence, status, module, created_at,
+         target_id, target_name, environment, plan_status, due_date,
+         plan_created_at) = row
+        active = status in {"open", "confirmed"}
+        finding_days = max(0, (today - (created_at.date() if created_at else today)).days)
+        bucket = age_bucket(finding_days)
+        finding_age[bucket]["total"] += 1
+        if active:
+            finding_age[bucket]["active"] += 1
+            active_total += 1
+            if severity == "critical":
+                critical_total += 1
+            if severity == "high":
+                high_total += 1
+        points = severity_points.get(severity, 0) * confidence_factor.get(confidence, 0.5) if active else 0.0
+        env_key = environment or "unknown"
+        env = environments.setdefault(env_key, {
+            "environment": env_key, "targets": set(), "active_findings": 0,
+            "critical": 0, "high": 0, "risk_points": 0.0,
+        })
+        env["targets"].add(target_id)
+        if active:
+            env["active_findings"] += 1
+            env["risk_points"] += points
+            if severity in {"critical", "high"}:
+                env[severity] += 1
+                concentration = critical_high_by_target.setdefault(target_id, {
+                    "target_id": target_id, "target_name": target_name, "critical_high_findings": 0,
+                })
+                concentration["critical_high_findings"] += 1
+        mod = modules.setdefault(module or "general", {
+            "module": module or "general", "active_findings": 0, "risk_points": 0.0,
+            "critical": 0, "high": 0,
+        })
+        if active:
+            mod["active_findings"] += 1
+            mod["risk_points"] += points
+            if severity in {"critical", "high"}:
+                mod[severity] += 1
+        if plan_status in {"planned", "in_progress", "submitted"} and plan_created_at:
+            plan_time = plan_created_at
+            if plan_time.tzinfo is None:
+                plan_time = plan_time.replace(tzinfo=timezone.utc)
+            plan_days = max(0, (now.date() - plan_time.date()).days)
+            plan_bucket = age_bucket(plan_days)
+            remediation_age[plan_bucket]["total"] += 1
+            if due_date and due_date < today:
+                remediation_age[plan_bucket]["overdue"] += 1
+
+    env_items = [{
+        **item, "targets": len(item["targets"]), "risk_points": round(item["risk_points"], 2),
+    } for item in environments.values()]
+    env_items.sort(key=lambda x: (-x["risk_points"], x["environment"]))
+    module_items = sorted(
+        [{**item, "risk_points": round(item["risk_points"], 2)} for item in modules.values()],
+        key=lambda x: (-x["risk_points"], x["module"]),
+    )
+    concentration = sorted(
+        critical_high_by_target.values(),
+        key=lambda x: (-x["critical_high_findings"], x["target_name"]),
+    )
+    total_critical_high = critical_total + high_total
+    for item in concentration:
+        item["share_percent"] = round(item["critical_high_findings"] * 100 / total_critical_high, 1) if total_critical_high else 0.0
+    return {
+        "active_findings_total": active_total,
+        "critical_active": critical_total,
+        "high_active": high_total,
+        "environments": env_items,
+        "modules": module_items,
+        "finding_age": finding_age,
+        "remediation_age": remediation_age,
+        "critical_high_concentration": {
+            "total_critical_high": total_critical_high,
+            "targets": concentration[:20],
+            "top_target_share_percent": concentration[0]["share_percent"] if concentration else 0.0,
+        },
+        "limitations": "Age is measured from record creation, not confirmed exposure start or remediation start. Remediation ageing includes only active plans and uses plan creation time; overdue means the due date is before today. Environment and module totals reflect current active findings. Concentration is a distribution of recorded critical/high findings, not exploitability or business impact. Risk points are heuristic triage, not CVSS.",
+    }
+
+
 @app.get("/api/v2/analytics/governance")
 def analytics_governance_v2(
     limit: int = 100,
