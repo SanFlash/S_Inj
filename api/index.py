@@ -1204,6 +1204,11 @@ def create_source_review_v2(
         "findings_count": len(results),
         "findings": results,
         "message": "Passive source-pattern review completed. Source was treated as text and never executed.",
+        "analysis_engine": {
+            "version": "2",
+            "techniques": ["single-line pattern matching", "bounded multiline query-expression matching", "bounded lexical source-to-sink heuristic"],
+            "limitations": "Static lexical analysis only. It does not parse full language grammars, resolve aliases, follow interprocedural data flow, or prove exploitability. Findings require human review.",
+        },
     }
 
 
