@@ -293,39 +293,42 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 })
 
-    # Bounded lexical source-to-sink heuristic: identify a user-controlled value
-    # assigned to a variable and later used in a SQL execution call within 12 lines.
+    # Bounded lexical source-to-sink heuristic. Track input-derived variables
+    # into dynamically constructed query variables, then only flag execution
+    # when the query argument itself is dynamic (not a bound parameter value).
     taint_source = re.compile(
-        r"\b([A-Za-z_]\w*)\s*=\s*[^\n]*(?:request\.(?:args|form|values|json)|req\.(?:query|body|params)|input\s*\()",
+        r"\\b([A-Za-z_]\\w*)\\s*=\\s*[^\\n]*(?:request\\.(?:args|form|values|json)|req\\.(?:query|body|params)|input\\s*\\()",
         re.IGNORECASE,
     )
-    sql_sink = re.compile(r"\b(?:execute|executemany)\s*\(", re.IGNORECASE)
-    for index, line in enumerate(lines):
-        assignment = taint_source.search(line)
-        if not assignment:
-            continue
-        variable = assignment.group(1)
-        escaped = re.escape(variable)
-        for sink_index in range(index + 1, min(len(lines), index + 13)):
-            sink_line = lines[sink_index]
-            if sql_sink.search(sink_line) and re.search(r"\b" + escaped + r"\b", sink_line):
-                if not any(item["rule_id"] == "SG-SQL-004" and item["line"] == sink_index + 1 for item in findings):
-                    findings.append({
-                        "id": str(uuid.uuid4()),
-                        "rule_id": "SG-SQL-004",
-                        "title": "Potential user-controlled value reaches SQL execution",
-                        "severity": "high",
-                        "confidence": "medium",
-                        "category": "source_to_sink",
-                        "cwe": "CWE-89",
-                        "module": module,
-                        "filename": filename,
-                        "line": sink_index + 1,
-                        "evidence": redact(sink_line.strip())[:500],
-                        "remediation": "Trace the value from its input source and bind it as a query parameter. This lexical heuristic does not prove taint propagation or exploitability.",
-                        "status": "open",
-                        "created_at": datetime.now(timezone.utc).isoformat(),
-                    })
+    tainted = {match.group(1) for line in lines if (match := taint_source.search(line))}
+    dynamic_queries: set[str] = set()
+    for line in lines:
+        assignment = re.match(r"\\s*([A-Za-z_]\\w*)\\s*=\\s*(.*)", line)
+        if assignment and assignment.group(1) not in tainted:
+            rhs = assignment.group(2)
+            if any(re.search(r"\\b" + re.escape(name) + r"\\b", rhs) for name in tainted) and re.search(r"(?:\\+|%|\\.format\\s*\\(|f[\\\"'])", rhs, re.IGNORECASE):
+                dynamic_queries.add(assignment.group(1))
+    if tainted and dynamic_queries:
+        for sink_index, sink_line in enumerate(lines):
+            if sql_sink.search(sink_line) and any(
+                re.search(r"\\b" + re.escape(name) + r"\\b", sink_line) for name in dynamic_queries
+            ):
+                findings.append({
+                    "id": str(uuid.uuid4()),
+                    "rule_id": "SG-SQL-004",
+                    "title": "Potential user-controlled value reaches dynamically constructed SQL",
+                    "severity": "high",
+                    "confidence": "medium",
+                    "category": "source_to_sink",
+                    "cwe": "CWE-89",
+                    "module": module,
+                    "filename": filename,
+                    "line": sink_index + 1,
+                    "evidence": redact(sink_line.strip())[:500],
+                    "remediation": "Trace the input-derived value and bind it as a query parameter instead of embedding it in SQL text. This bounded lexical heuristic does not prove exploitability.",
+                    "status": "open",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                })
                 break
     # Inspect each execute(...) call with a bounded parenthesis walk. This
     # prevents a plus sign in a later, unrelated statement from being attributed
