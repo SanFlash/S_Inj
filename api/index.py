@@ -1940,7 +1940,7 @@ def put_notification_preferences_v2(
     recipient = payload.get("email_recipient")
     if not isinstance(email_enabled, bool) or not isinstance(slack_enabled, bool):
         raise HTTPException(status_code=422, detail="Notification channel flags must be booleans")
-    if email_enabled and (not isinstance(recipient, str) or not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", recipient.strip())):
+    if email_enabled and (not isinstance(recipient, str) or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient.strip())):
         raise HTTPException(status_code=422, detail="A valid email_recipient is required when email is enabled")
     if slack_enabled and not os.getenv("SLACK_WEBHOOK_URL"):
         raise HTTPException(status_code=409, detail="Slack provider is not configured by the deployment administrator")
