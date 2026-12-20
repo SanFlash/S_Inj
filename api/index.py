@@ -266,6 +266,26 @@ SOURCE_RULES = [
         "pattern": re.compile(r"\.query\s*\(\s*[\x60][^\n]*\$\{", re.IGNORECASE),
         "remediation": "Replace interpolated template strings with the database client's parameterised query interface.",
     },
+    {
+        "id": "SG-SQL-006",
+        "title": "Potential PHP dynamic SQL passed to query method",
+        "severity": "high",
+        "confidence": "medium",
+        "category": "unsafe_query_construction",
+        "cwe": "CWE-89",
+        "pattern": re.compile(r"->(?:query|exec)\s*\(\s*[^\n]*(?:\.\s*\$[A-Za-z_]\w*|\$[A-Za-z_]\w*\s*\.)", re.IGNORECASE),
+        "remediation": "Use PDO prepared statements and bind values instead of concatenating variables into SQL strings.",
+    },
+    {
+        "id": "SG-SQL-007",
+        "title": "Potential Java SQL string concatenation passed to statement execution",
+        "severity": "high",
+        "confidence": "medium",
+        "category": "unsafe_query_construction",
+        "cwe": "CWE-89",
+        "pattern": re.compile(r"\b(?:executeQuery|executeUpdate|execute)\s*\(\s*[\"'][^\n]*[\"']\s*\+", re.IGNORECASE),
+        "remediation": "Use PreparedStatement placeholders and bind values rather than concatenating SQL strings.",
+    },
 ]
 
 
