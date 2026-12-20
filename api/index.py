@@ -355,7 +355,7 @@ def review_source(source: str, filename: str, module: str) -> list[dict[str, Any
         assignment = re.match(r"\s*([A-Za-z_]\w*)\s*=\s*(.*)", line)
         if assignment and assignment.group(1) not in tainted:
             rhs = assignment.group(2)
-            if any(re.search(r"\b" + re.escape(name) + r"\b", rhs) for name in tainted) and re.search(r"(?:\\+|%|\\.format\\s*\\(|f[\\\"'])", rhs, re.IGNORECASE):
+            if any(re.search(r"\b" + re.escape(name) + r"\b", rhs) for name in tainted) and re.search(r"(?:\+|%|\.format\s*\(|f[\"'])", rhs, re.IGNORECASE):
                 dynamic_queries.add(assignment.group(1))
     if tainted and dynamic_queries:
         for sink_index, sink_line in enumerate(lines):
