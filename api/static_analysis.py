@@ -67,14 +67,14 @@ def analyse_python_source(source: str, filename: str, module: str) -> list[dict[
                 assigned = {name for target in targets for name in _names(target)}
                 if _is_source(value):
                     tainted.update(assigned)
-                elif _names(value) & tainted:
-                    tainted.update(assigned)
-                    if _dynamic(value, tainted):
-                        dynamic_queries.update(assigned)
                 elif isinstance(value, ast.Call) and _call_name(value) in summaries_now:
                     _, returns_tainted = summaries_now[_call_name(value)]
                     if returns_tainted and any(_names(arg) & tainted or _is_source(arg) for arg in value.args):
                         tainted.update(assigned)
+                        dynamic_queries.update(assigned)
+                elif _names(value) & tainted:
+                    tainted.update(assigned)
+                    if _dynamic(value, tainted):
                         dynamic_queries.update(assigned)
             elif isinstance(node, ast.Return) and node.value is not None:
                 returned_tainted |= bool(_names(node.value) & tainted) or _is_source(node.value)
