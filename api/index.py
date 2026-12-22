@@ -20,11 +20,47 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, NotificationDelivery, NotificationPreference, SecurityAlert, SecurityPostureSnapshot, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import Base, AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, NotificationDelivery, NotificationPreference, SecurityAlert, SecurityPostureSnapshot, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
 from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from api.static_analysis import analyse_python_source
 from pydantic import BaseModel, Field, HttpUrl, field_validator
+
+@app.on_event("startup")
+def initialise_temporary_local_database() -> None:
+    """Bootstrap a temporary SQLite store and demo identity when explicitly enabled."""
+    if os.getenv("SQLGUARD_LOCAL_SQLITE", "").lower() not in {"1", "true", "yes"}:
+        return
+    engine = get_engine()
+    if engine is None:
+        return
+    Base.metadata.create_all(bind=engine)
+    email = os.getenv("DEMO_EMAIL", "demo@sqlguard.ai").strip().lower()
+    password = os.getenv("DEMO_PASSWORD", "")
+    if not password:
+        return
+    factory = get_session_factory()
+    if factory is None:
+        return
+    with factory() as db:
+        user = db.scalar(select(AppUser).where(AppUser.email == email))
+        if user is not None:
+            return
+        user = AppUser(
+            id=str(uuid.uuid4()), email=email, password_hash=hash_password(password),
+            display_name="SQLGuard Demo", is_active=True, token_version=0,
+            failed_login_count=0,
+        )
+        workspace = Workspace(
+            id=str(uuid.uuid4()), name="SQLGuard Demo Workspace", created_by=user.id,
+        )
+        db.add(user)
+        db.flush()
+        db.add(workspace)
+        db.flush()
+        db.add(WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="owner"))
+        db.commit()
+
 
 APP_VERSION = "0.1.0"
 app = FastAPI(
