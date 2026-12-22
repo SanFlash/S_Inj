@@ -38,6 +38,13 @@ def test_dashboard_is_served():
     assert "Register approved target" in response.text
 
 
+def test_production_home_redirects_to_authenticated_console(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    response = client.get("/", follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers["location"] == "/api/console"
+
+
 def test_target_registration_requires_exact_hostname_scope():
     response = register_target()
     assert response.status_code == 201
