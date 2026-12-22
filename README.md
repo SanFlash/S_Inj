@@ -41,9 +41,17 @@ GitHub Actions runs the same test suite on pushes and pull requests to `main`. T
 
 ## Vercel
 
-Import this repository into Vercel and deploy with the default Python/FastAPI detection. The app exports `app` from `api/index.py`.
+The repository is linked to the `sqlguard-ai` Vercel project and deploys automatically from `main`. Vercel detects the FastAPI application at `api/index.py`; `pyproject.toml` declares the runtime dependencies used by the serverless function. The ASGI application exports `app` from `api/index.py`.
 
-Configure `APP_ENV=production`, `DATABASE_URL`, and `SESSION_SECRET` in Vercel Project Environment Variables. `/api/health/database` reports whether the database is configured and can execute a simple connectivity check. Never commit secrets.
+Required Vercel Project Environment Variables (Production and Preview as appropriate):
+
+- `APP_ENV=production` — disables the legacy in-memory demo routes.
+- `DATABASE_URL` — durable PostgreSQL connection string using a SQLAlchemy-compatible PostgreSQL URL. Vercel serverless instances must not use local SQLite for persistent application data.
+- `SESSION_SECRET` — long, randomly generated secret used to sign access tokens. Keep it private and rotate it deliberately.
+
+After adding the database environment variable, run `python -m alembic upgrade head` against that PostgreSQL database from a trusted deployment/migration environment. Do not run schema migrations on every serverless cold start. `/api/health` checks application availability and `/api/health/database` reports database configuration/connectivity. Registration, login and workspace APIs require the PostgreSQL database; without it, the app can render but authenticated workspace features return a service-unavailable response.
+
+Never commit secrets, paste them into source control, or store them in build logs. Vercel Git integration automatically creates deployments from pushes; inspect the deployment and smoke-test `/`, `/api/health`, `/docs` and the database health endpoint after each release.
 
 ## Worker
 
