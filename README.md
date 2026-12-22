@@ -346,3 +346,8 @@ python scripts/seed_demo.py
 ```
 
 The seeder is idempotent: if the email already exists, it leaves the existing password and account unchanged. It does not create database tables or run migrations. A successful Vercel deployment alone does not create the account; login remains unavailable until a durable PostgreSQL database is connected and the seeder has been run. Because this is a shared demo identity, do not store real customer data or secrets in its workspace, and rotate the password if it is exposed.
+
+
+### Temporary demo login on Vercel
+
+For the temporary single-instance demo, set `SQLGUARD_LOCAL_SQLITE=1`, `DEMO_EMAIL`, `DEMO_PASSWORD`, and a `SESSION_SECRET` of at least 32 bytes in the Vercel Production environment, then redeploy. The app creates its SQLite tables and demo owner account on startup. Vercel `/tmp` storage is ephemeral and instance-local; do not use this mode for real or persistent customer data.
