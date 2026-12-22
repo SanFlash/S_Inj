@@ -20,11 +20,18 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from api.database import Base, AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, NotificationDelivery, NotificationPreference, SecurityAlert, SecurityPostureSnapshot, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine
+from api.database import Base, AppUser, Assessment, AuditEvent, EvidenceRecord, Finding, FindingEvent, FindingRemediation, FindingRemediationEvent, NotificationDelivery, NotificationPreference, SecurityAlert, SecurityPostureSnapshot, Target, WorkerInstance, WorkerJob, Workspace, WorkspaceMember, get_db, get_engine, get_session_factory
 from worker.queue import cancel_queued_job, enqueue_job
 from api.security import create_access_token, decode_access_token, hash_password, verify_password
 from api.static_analysis import analyse_python_source
 from pydantic import BaseModel, Field, HttpUrl, field_validator
+
+APP_VERSION = "0.1.0"
+app = FastAPI(
+    title="SQLGuard AI",
+    version=APP_VERSION,
+    description="Authorised, non-destructive SQL injection security assessment control plane.",
+)
 
 @app.on_event("startup")
 def initialise_temporary_local_database() -> None:
@@ -61,13 +68,6 @@ def initialise_temporary_local_database() -> None:
         db.add(WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="owner"))
         db.commit()
 
-
-APP_VERSION = "0.1.0"
-app = FastAPI(
-    title="SQLGuard AI",
-    version=APP_VERSION,
-    description="Authorised, non-destructive SQL injection security assessment control plane.",
-)
 
 # Expose the separate workspace console under the same deployed ASGI application.
 from api.console import app as console_app
