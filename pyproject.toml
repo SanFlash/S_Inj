@@ -1,2 +1,26 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sqlguard-ai"
+version = "0.1.0"
+description = "Authorised, non-destructive SQL injection security assessment control plane"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn[standard]>=0.30,<1",
+  "pydantic>=2.8,<3",
+  "SQLAlchemy>=2.0,<3",
+  "psycopg[binary]>=3.2,<4",
+  "alembic>=1.14,<2",
+  "argon2-cffi>=23.1,<26",
+  "PyJWT>=2.10,<3",
+  "reportlab>=4.2,<5",
+]
+
+[tool.setuptools.packages.find]
+include = ["api*", "worker*", "notifications*"]
+
 [tool.vercel]
 entrypoint = "api.index:app"
