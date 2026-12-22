@@ -329,3 +329,20 @@ These are descriptive inventory and workflow metrics. They do not establish when
 ### Security intelligence report exports
 
 GET /api/v2/analytics/executive-report?format=pdf produces an executive PDF; ?format=json returns the structured report; and ?format=csv exports environment and module risk summaries, finding-age buckets, active-remediation age/overdue buckets, and critical/high target concentration. All exports are generated from the authenticated workspace's recorded data. The PDF and JSON also include the advanced intelligence metrics. These exports are descriptive summaries, not proof of exploitability, remediation effectiveness, or security compliance.
+
+
+### Shared demo account
+
+A shared SQLGuard demo identity is configured for the production project:
+
+- Email: `demo@sqlguard.ai`
+- Password: supplied through the sensitive Vercel variable `DEMO_PASSWORD`; never commit it or print it in logs.
+- Workspace: `SQLGuard Demo Workspace`.
+
+The account seeder is `scripts/seed_demo.py`. Run it once from a trusted environment after `DATABASE_URL` is configured and all Alembic migrations have been applied:
+
+```bash
+python scripts/seed_demo.py
+```
+
+The seeder is idempotent: if the email already exists, it leaves the existing password and account unchanged. It does not create database tables or run migrations. A successful Vercel deployment alone does not create the account; login remains unavailable until a durable PostgreSQL database is connected and the seeder has been run. Because this is a shared demo identity, do not store real customer data or secrets in its workspace, and rotate the password if it is exposed.
