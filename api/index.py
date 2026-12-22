@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -510,6 +510,8 @@ class AssessmentIn(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 def root():
+    if os.getenv("APP_ENV", "").strip().lower() == "production":
+        return RedirectResponse(url="/api/console", status_code=307)
     return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SQLGuard AI</title>
 <style>
