@@ -323,7 +323,11 @@ def build_engine(url: str, *, echo: bool = False):
 
 @lru_cache(maxsize=1)
 def get_engine():
+    # Temporary single-instance demo storage when no managed database is configured.
+    # Vercel's /tmp filesystem is ephemeral and instance-local; do not use for production data.
     url = os.getenv("DATABASE_URL", "").strip()
+    if not url and os.getenv("SQLGUARD_LOCAL_SQLITE", "").lower() in {"1", "true", "yes"}:
+        url = "sqlite:////tmp/sqlguard-demo.sqlite3" if os.getenv("VERCEL") else "sqlite:///./sqlguard-local.sqlite3"
     return build_engine(url) if url else None
 
 
